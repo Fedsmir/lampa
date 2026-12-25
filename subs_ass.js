@@ -1,7 +1,7 @@
 /* Lampa Improved Subtitles 1.1.7 (c) 2026 Adam Benhassen, MIT License
  * https://github.com/adambenhassen/lampa-improved-subtitles
- * Доработка ass1: полное оформление ASS через libass (JASSUB) из комплекта Lampa, шрифты из MKV,
- * ремонт тегов с потерянными скобками, внешние файлы .ass */
+ * Доработка ass4: полное оформление ASS через libass (JASSUB) из комплекта Lampa, шрифты из MKV,
+ * размер и положение реплик, ремонт тегов с потерянными скобками, внешние файлы .ass */
 var MatroskaSubtitles;
 
 (() => {
@@ -4827,7 +4827,7 @@ var MatroskaSubtitles;
 
 (function() {
     "use strict";
-    var LIBASS_SUBS_VERSION = "1.1.7-ass1";
+    var LIBASS_SUBS_VERSION = "1.1.7-ass4";
     var DEBUG = false;
     try {
         DEBUG = localStorage.getItem("libass_debug") === "1";
@@ -5624,12 +5624,108 @@ var MatroskaSubtitles;
     var ASS_FONTS_MAX = 64 * 1048576;
     var assInst = null, assReady = false, assTd = null, assVideo = null, assUsedMode = "";
     var assFailed = false, assToken = 0, assFed = 0, assStyles = {}, assWanted = {}, assWatch = 0;
-    var assLibPromise = null, assLayoutSig = "";
+    var assLibPromise = null, assLayoutSig = "", assUsedLook = "";
     var assClock = null;
     var attOffset = -1, attFonts = [], attState = 0;
+    // Поля вокруг картинки: libass их умеет, но штатный воркер команду не пробрасывает
+    var ASS_WORKER_EXT = "\n;self.assMargins=function(m){jassubObj&&jassubObj.setMargin&&jassubObj.setMargin(m.top,m.bottom,m.left,m.right)};";
     function assMode() {
         var m = window.Lampa && Lampa.Storage ? Lampa.Storage.field("libass_ass") : "";
         return m === "off" || m === "noblur" ? m : "full";
+    }
+    // Масштаб обычных реплик, 1 = как в файле
+    function assScale() {
+        var k = window.Lampa && Lampa.Storage ? parseInt(Lampa.Storage.field("libass_ass_size"), 10) : 100;
+        return k >= 50 && k <= 300 ? k / 100 : 1;
+    }
+    // Отступ нижних реплик от края в процентах высоты кадра, -1 = как в файле
+    function assBottom() {
+        var v = window.Lampa && Lampa.Storage ? parseFloat(Lampa.Storage.field("libass_ass_vpos")) : NaN;
+        return v >= 0 && v <= 40 ? v : -1;
+    }
+    // Можно ли репликам заходить на чёрные полосы
+    function assOnBars() {
+        return !(window.Lampa && Lampa.Storage && Lampa.Storage.field("libass_ass_bars") === "off");
+    }
+    // Картинка внутри области вывода, координаты относительно элемента video
+    function assGeo(v) {
+        var w = v.offsetWidth, h = v.offsetHeight, vw = v.videoWidth || 16, vh = v.videoHeight || 9;
+        var k = Math.min(w / vw, h / vh), cw = Math.floor(vw * k), ch = Math.floor(vh * k);
+        var g = {
+            x: (w - cw) / 2,
+            y: (h - ch) / 2,
+            w: cw,
+            h: ch
+        };
+        g.rx = g.x;
+        g.ry = g.y;
+        g.rw = cw;
+        g.rh = ch;
+        if (!assOnBars() || !cw || !ch) return g;
+        var x0 = 0, y0 = 0, x1 = w, y1 = h, box = v.parentNode && v.parentNode.getBoundingClientRect ? v.parentNode.getBoundingClientRect() : null;
+        if (box && box.width && box.height) {
+            var r = v.getBoundingClientRect();
+            x0 = Math.min(x0, box.left - r.left);
+            y0 = Math.min(y0, box.top - r.top);
+            x1 = Math.max(x1, box.right - r.left);
+            y1 = Math.max(y1, box.bottom - r.top);
+        }
+        g.rx = Math.min(x0, g.x);
+        g.ry = Math.min(y0, g.y);
+        g.rw = Math.max(x1, g.x + cw) - g.rx;
+        g.rh = Math.max(y1, g.y + ch) - g.ry;
+        return g;
+    }
+    // Высота полос в единицах сценария
+    function assBars(td, v) {
+        var g = assGeo(v), k = g.h ? assPlayResY(td) / g.h : 0;
+        return {
+            top: Math.round((g.y - g.ry) * k),
+            bottom: Math.round((g.ry + g.rh - g.y - g.h) * k),
+            screen: Math.round(g.rh * k)
+        };
+    }
+    function assLook(td, v) {
+        var b = assBars(td, v);
+        return [ assScale(), assBottom(), b.top, b.bottom ].join("|");
+    }
+    function assLayout(v) {
+        var g = assGeo(v), size = assInst._computeCanvasSize(g.rw, g.rh), k = g.rh ? size.height / g.rh : 0;
+        assInst.resize();
+        assInst.sendMessage("assMargins", {
+            top: Math.round((g.y - g.ry) * k),
+            bottom: Math.round((g.ry + g.rh - g.y - g.h) * k),
+            left: Math.round((g.x - g.rx) * k),
+            right: Math.round((g.rx + g.rw - g.x - g.w) * k)
+        });
+    }
+    function assPlayResY(td) {
+        var h = td.header || "", y = /^\s*PlayResY:\s*(\d+)/im.exec(h), x = /^\s*PlayResX:\s*(\d+)/im.exec(h);
+        if (y && +y[1]) return +y[1];
+        return x && +x[1] ? +x[1] === 1280 ? 1024 : Math.round(x[1] * 3 / 4) : 288;
+    }
+    function assAlign(td, c) {
+        var m = /\{[^}]*\\an([1-9])/i.exec(c.text), st = styleInfo(td, c.style);
+        return m ? +m[1] : st ? st.an : 2;
+    }
+    // Реплика - строка у верхнего или нижнего края без явной позиции, рисунков, маски и караоке
+    function assIsDialogue(td, c) {
+        var tags = (c.text.match(/\{[^}]*\}/g) || []).join("");
+        if (/scroll|banner/i.test(c.effect || "")) return false;
+        if (/\\(?:pos|move|org|i?clip|p[1-9]|k[fo]?\d|frz?-?[1-9]|fr[xy]-?[1-9])/i.test(tags)) return false;
+        var an = assAlign(td, c);
+        return an < 4 || an > 6;
+    }
+    function assResize(td, c, text, k) {
+        var st = styleInfo(td, c.style) || {};
+        var base = "\\fscx" + Math.round((st.sx || 100) * k) + "\\fscy" + Math.round((st.sy || 100) * k);
+        return "{" + base + "}" + text.replace(/\{[^}]*\}/g, function(block) {
+            return block.replace(/\\fsc([xy])([\d.]+)/gi, function(all, axis, v) {
+                return "\\fsc" + axis + Math.round(v * k);
+            }).replace(/\\r([^\\}]*)/g, function(all, style) {
+                return "\\r" + style + base;
+            });
+        });
     }
     function assDirs() {
         var list = [], out = [];
@@ -5685,7 +5781,7 @@ var MatroskaSubtitles;
                 return {
                     J: cls(),
                     dir: dir,
-                    worker: URL.createObjectURL(new Blob([ code ], {
+                    worker: URL.createObjectURL(new Blob([ code, ASS_WORKER_EXT ], {
                         type: "application/javascript"
                     }))
                 };
@@ -5748,6 +5844,7 @@ var MatroskaSubtitles;
         assTd = td;
         assVideo = v;
         assUsedMode = assMode();
+        assUsedLook = assLook(td, v);
         hud("libass start: track " + td.num);
         if (typeof WebAssembly !== "object" || typeof Worker === "undefined") return assFail("no wasm/worker");
         assWatch = setTimeout(function() {
@@ -5776,13 +5873,12 @@ var MatroskaSubtitles;
             inst._removeListeners();
             inst._verifyColorSpace = function() {};
             inst._getVideoPosition = function() {
-                var vw = v.videoWidth || 16, vh = v.videoHeight || 9, w = v.offsetWidth, h = v.offsetHeight;
-                var k = Math.min(w / vw, h / vh), cw = Math.floor(vw * k), ch = Math.floor(vh * k);
+                var g = assGeo(v);
                 return {
-                    width: cw,
-                    height: ch,
-                    x: (w - cw) / 2,
-                    y: (h - ch) / 2
+                    width: g.rw,
+                    height: g.rh,
+                    x: g.rx,
+                    y: g.ry
                 };
             };
             inst.addEventListener("error", function(e) {
@@ -5815,11 +5911,25 @@ var MatroskaSubtitles;
         return isNaN(v) ? 0 : v;
     }
     function assFeed(td) {
-        var raw = td.raw || [], fed = false;
+        var raw = td.raw || [], fed = false, scale = assScale(), bottom = assBottom();
+        var bars = assBars(td, assVideo), onBars = bars.top > 0 || bars.bottom > 0;
+        // Отступ реплики: выбранный или из файла, минус полоса (уходит в минус - значит, ниже картинки)
+        function margin(c, an) {
+            var st = styleInfo(td, c.style), own = assInt(c.marginV) || st && st.mv || 0, m = own;
+            if (an < 4 && bottom >= 0) m = Math.round((onBars ? bars.screen : assPlayResY(td)) * bottom / 100);
+            m -= an < 4 ? bars.bottom : bars.top;
+            // 0 в событии значит "взять из стиля"
+            return m || 1;
+        }
         while (assFed < raw.length) {
             var c = raw[assFed++], text = c.text, m, re = /\\fn([^\\}]+)/g;
             if (assUsedMode === "noblur") text = text.replace(/\\(blur|be)[\d.]+/g, "");
             while (m = re.exec(text)) assNeedFont(m[1]);
+            var talk = (scale !== 1 || bottom >= 0 || onBars) && assIsDialogue(td, c), an = talk ? assAlign(td, c) : 0;
+            // libass обрезает всё по картинке, пока маску не задать явно. Пробел перед clip нужен:
+            // без него строка считается "позиционированной" и маска снова ограничивается картинкой
+            if (talk && onBars) text = "{\\ clip(-20000,-20000,20000,20000)}" + text;
+            if (talk && scale !== 1) text = assResize(td, c, text, scale);
             assInst.createEvent({
                 Start: Math.round(c.time),
                 Duration: Math.round(c.duration),
@@ -5829,7 +5939,7 @@ var MatroskaSubtitles;
                 Name: String(c.name || ""),
                 MarginL: assInt(c.marginL),
                 MarginR: assInt(c.marginR),
-                MarginV: assInt(c.marginV),
+                MarginV: talk && (onBars || an < 4 && bottom >= 0) ? margin(c, an) : assInt(c.marginV),
                 Effect: String(c.effect || ""),
                 Text: text
             });
@@ -5888,11 +5998,18 @@ var MatroskaSubtitles;
             assStart(td, v);
         }
         if (!assReady) return false;
-        var sig = [ v.videoWidth, v.videoHeight, v.offsetWidth, v.offsetHeight, v.offsetLeft, v.offsetTop ].join();
+        var sig = [ v.videoWidth, v.videoHeight, v.offsetWidth, v.offsetHeight, v.offsetLeft, v.offsetTop, JSON.stringify(assGeo(v)) ].join();
         var dirty = sig !== assLayoutSig;
         if (dirty) {
             assLayoutSig = sig;
-            assInst.resize();
+            assLayout(v);
+        }
+        if (assUsedLook !== assLook(td, v)) {
+            // новый размер или положение: пустая дорожка с теми же стилями и все строки заново
+            assUsedLook = assLook(td, v);
+            assInst.setTrack(assHeader(td));
+            assFed = 0;
+            dirty = true;
         }
         if (assFeed(td)) dirty = true;
         assSync(v, dirty);
@@ -6555,6 +6672,35 @@ var MatroskaSubtitles;
                     noblur: "Полное без размытия (быстрее)",
                     off: "Упрощённое"
                 }, "Полное (libass)");
+                opt("Размер реплик ASS", "ass_size", {
+                    70: "70%",
+                    80: "80%",
+                    90: "90%",
+                    100: "100% (как в файле)",
+                    110: "110%",
+                    120: "120%",
+                    130: "130%",
+                    140: "140%",
+                    150: "150%",
+                    175: "175%",
+                    200: "200%"
+                }, "100% (как в файле)");
+                opt("Положение реплик ASS", "ass_vpos", {
+                    file: "Как в файле",
+                    0: "Самый низ (0%)",
+                    1: "1%",
+                    2: "2%",
+                    3: "3%",
+                    4: "4%",
+                    5: "5%",
+                    7: "7%",
+                    10: "10%",
+                    15: "15%"
+                }, "Как в файле");
+                opt("Реплики на чёрных полосах", "ass_bars", {
+                    on: "Да",
+                    off: "Нет, только на картинке"
+                }, "Да");
                 opt("Region size", "region", {
                     auto: "Auto (~6s of stream, default)",
                     2: "2 MB",
@@ -6800,6 +6946,9 @@ var MatroskaSubtitles;
                         an: legacy ? anFromLegacy(an) : an >= 1 && an <= 9 ? an : 2,
                         font: fi >= 0 ? String(p[fi] || "").replace(/[^\w \-]/g, "").trim() : "",
                         fontRaw: fi >= 0 ? p[fi] : "",
+                        mv: parseInt(p[fields.indexOf("marginv")], 10) || 0,
+                        sx: parseFloat(p[fields.indexOf("scalex")]) || 100,
+                        sy: parseFloat(p[fields.indexOf("scaley")]) || 100,
                         size: si >= 0 ? parseFloat(p[si]) || 0 : 0
                     };
                 }
@@ -7368,6 +7517,8 @@ var MatroskaSubtitles;
             mergeRegions: mergeRegions,
             addCue: addCue,
             fixTags: fixTags,
+            assIsDialogue: assIsDialogue,
+            assResize: assResize,
             parseAssFile: parseAssFile,
             findAttachments: findAttachments,
             parseAttachments: parseAttachments,

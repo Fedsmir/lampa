@@ -1,5 +1,5 @@
 /*
- * lampa_fixes.js — мелкие исправления Lampa. Версия 1.1.0
+ * lampa_fixes.js — мелкие исправления Lampa. Версия 1.2.0
  *
  * 1. Сезон из названия раздачи.
  *    Lampa ищет номер сезона только в имени файла и папки, а если не нашла — ставит сезон 1.
@@ -12,13 +12,18 @@
  *    на последней, а если она досмотрена — на следующей. Серии, включённые в плеере кнопкой
  *    «далее» или автоматически, тоже запоминаются.
  *
+ * 3. Начало серии.
+ *    Если в раздаче перед каждой серией вклеены заставки сайтов, можно указать, на какой секунде
+ *    серия начинается на самом деле: долгое нажатие на серию в списке файлов → «Начало серии».
+ *    Вклейка будет пропускаться, а время из баз плагина «Пропуск заставок» сдвинется на неё же.
+ *
  * Каждое исправление включается отдельно: Настройки → Исправления Lampa.
  */
 (function () {
     'use strict';
 
     if (window.lampa_fixes_plugin) return;
-    window.lampa_fixes_plugin = '1.1.0';
+    window.lampa_fixes_plugin = '1.2.0';
 
     var COMPONENT = 'lampa_fixes';
 
@@ -475,6 +480,199 @@
         }, true);
     }
 
+    /* ------------------------------ Начало серии ------------------------------ */
+
+    function fixStart() {
+        var MEMORY  = COMPONENT + '_starts';      // { хеш раздачи: { start: секунды, time } }
+        var SERIES  = 'skip_intro_series';        // «Пропуск заставок»: сдвиг таймкодов по сериалам
+        var TAIL    = 'skip_intro_autoshift';     // «Пропуск заставок»: подгонка титров под длину файла
+        var LIMIT   = 300;
+        var STEPS   = [5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 75, 90, 120];
+        var playing = null;                       // { id, start } — идёт видео с заданным началом
+        var jump    = 0;                          // куда перейти после запуска; 0 — уже не нужно
+        var S       = Lampa.Storage;
+
+        function read() {
+            var data = S.get(MEMORY, '{}');
+
+            return data && typeof data == 'object' ? data : {};
+        }
+
+        function startOf(hash) {
+            var item = hash && read()[hash];
+
+            return item && item.start > 0 ? item.start : 0;
+        }
+
+        function save(hash, start) {
+            var all = read(), keys;
+
+            start = Math.max(0, Math.min(300, Math.round(start)));
+
+            if (start) all[hash] = { start: start, time: Date.now() };
+            else delete all[hash];
+
+            keys = Object.keys(all).sort(function (a, b) { return (all[b].time || 0) - (all[a].time || 0); });
+            keys.slice(LIMIT).forEach(function (k) { delete all[k]; });
+
+            S.set(MEMORY, all);
+        }
+
+        function clock(sec) {
+            sec = Math.round(sec);
+
+            return Math.floor(sec / 60) + ':' + ('0' + sec % 60).slice(-2);
+        }
+
+        /* Меню серии */
+
+        Lampa.Listener.follow('torrent_file', function (e) {
+            if (e.type != 'onlong' || !e.menu || !e.element || !e.element.torrent_hash || !enabled('start')) return;
+
+            var movie  = e.params && e.params.movie || {};
+            var name   = movie.number_of_seasons ? 'Начало серии' : 'Начало фильма';
+            var start  = startOf(e.element.torrent_hash);
+            var parent = Lampa.Controller.enabled().name;
+
+            e.menu.push({
+                title: name + ': ' + (start ? clock(start) : 'не задано'),
+                subtitle: 'Пропускать вклеенные заставки во всей раздаче',
+                onSelect: function () { choose(e.element, name, parent); }
+            });
+        });
+
+        function choose(element, name, parent) {
+            var hash  = element.torrent_hash;
+            var start = startOf(hash);
+            var time  = Math.round(element.timeline && element.timeline.time || 0);
+            var items = [];
+
+            function add(title, value, again) {
+                items.push({
+                    title: title,
+                    selected: !again && value == start,
+                    onSelect: function () {
+                        save(hash, value);
+
+                        if (again) choose(element, name, parent);
+                        else {
+                            Lampa.Controller.toggle(parent);
+                            Lampa.Noty.show(value ? name + ': ' + clock(value) + ', для всей раздачи' : name + ': не задано');
+                        }
+                    }
+                });
+            }
+
+            if (time >= 3 && time <= 300) add('Где остановились: ' + clock(time), time);
+
+            if (start) {
+                add('Раньше на 1 секунду', start - 1, true);
+                add('Позже на 1 секунду', start + 1, true);
+            }
+
+            add('Не задано', 0);
+
+            STEPS.concat(start && STEPS.indexOf(start) < 0 ? start : []).sort(function (a, b) { return a - b; })
+                .forEach(function (v) { add(clock(v), v); });
+
+            Lampa.Select.show({
+                title: name + (start ? ': ' + clock(start) : ''),
+                items: items,
+                onBack: function () { Lampa.Controller.toggle(parent); }
+            });
+        }
+
+        /* Переход к началу */
+
+        function begin(data) {
+            var card  = data && data.card;
+            var start = data && enabled('start') ? startOf(data.torrent_hash) : 0;
+
+            jump    = start;
+            playing = start && card && card.id ? { id: seriesId(card), start: start } : null;
+        }
+
+        // «create» приходит раньше «start»: к моменту, когда «Пропуск заставок» читает сдвиг, он уже известен
+        Lampa.Player.listener.follow('create', function (e) { guard(function () { begin(e && e.data); }); });
+        Lampa.Player.listener.follow('start', function (data) { guard(function () { begin(data); }); });
+        Lampa.Player.listener.follow('destroy', function () { playing = null; jump = 0; });
+
+        Lampa.PlayerVideo.listener.follow('timeupdate', function (e) {
+            if (!jump) return;
+
+            guard(function () {
+                var video = Lampa.PlayerVideo.video();
+                var data  = Lampa.Player.playdata ? Lampa.Player.playdata() : null;
+                var line  = data && data.timeline;
+                var to    = jump;
+
+                // Lampa ещё спрашивает, продолжить ли просмотр
+                if (!video || line && line.waiting_for_user || !(e.duration > 0)) return;
+
+                jump = 0;
+
+                // Продолжили с сохранённого места или файл слишком короткий
+                if (video.currentTime >= to - 0.5 || e.duration < to + 60) return;
+
+                Lampa.PlayerVideo.to(to);
+            });
+        });
+
+        /* Сдвиг для «Пропуска заставок»: пока идёт такое видео, плагин видит сдвиг сериала, увеличенный
+           на начало серии. В хранилище ничего не меняется, поэтому на другие раздачи это не влияет */
+
+        // Ключ как в «Пропуске заставок» (Logic.seriesId)
+        function seriesId(card) {
+            if (!card.source || card.source == 'tmdb' || card.source == 'cub') return String(card.id);
+
+            return String(card.source).replace(/[^A-Za-z0-9]/g, '') + '-' + String(card.id).replace(/[^A-Za-z0-9]/g, '');
+        }
+
+        function shifted(all, delta) {
+            var copy = {}, k, item, shift;
+
+            if (all && typeof all == 'object') for (k in all) copy[k] = all[k];
+
+            item  = copy[playing.id] || {};
+            shift = Math.round(((parseFloat(item.shift) || 0) + delta) * 10) / 10;
+
+            if (!shift && (!item.mode || item.mode == 'default')) delete copy[playing.id];
+            else copy[playing.id] = { mode: item.mode || 'default', shift: shift, t: item.t || Date.now() };
+
+            return copy;
+        }
+
+        var get = S.get, field = S.field, set = S.set;
+
+        S.get = function (name) {
+            var value = get.apply(this, arguments);
+
+            if (playing && name === SERIES) return shifted(value, playing.start);
+            if (playing && name === TAIL)   return false;   // иначе титры сдвинутся дважды
+
+            return value;
+        };
+
+        S.field = function (name) {
+            if (playing && name === TAIL) return false;
+
+            return field.apply(this, arguments);
+        };
+
+        S.set = function (name, value) {
+            var args = [].slice.call(arguments);
+
+            // Сдвиг поменяли в меню плеера: сохраняем без нашей прибавки
+            if (playing && name === SERIES) args[1] = shifted(value, -playing.start);
+
+            return set.apply(this, args);
+        };
+    }
+
+    function guard(run) {
+        try { run(); } catch (e) { log(e && e.message); }
+    }
+
     /* ------------------------------ Настройки и запуск ------------------------------ */
 
     function settings() {
@@ -503,12 +701,21 @@
             },
             field: {
                 name: 'Нажатие на строку «Torrent»',
-                description: 'Строка над списком раздач с последней серией. Если серия досмотрена, выбирается следующая. Версия плагина ' + window.lampa_fixes_plugin
+                description: 'Строка над списком раздач с последней серией. Если серия досмотрена, выбирается следующая'
+            }
+        });
+
+        Lampa.SettingsApi.addParam({
+            component: COMPONENT,
+            param: { name: COMPONENT + '_start', type: 'trigger', default: true },
+            field: {
+                name: 'Начало серии',
+                description: 'Пропускать заставки, вклеенные перед серией. Задаётся для раздачи: долгое нажатие на серию в списке файлов → «Начало серии». Версия плагина ' + window.lampa_fixes_plugin
             }
         });
     }
 
-    [settings, fixSeason, fixButton].forEach(function (run) {
+    [settings, fixSeason, fixButton, fixStart].forEach(function (run) {
         try { run(); } catch (e) { log(run.name, e && e.message); }
     });
 

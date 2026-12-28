@@ -1,5 +1,5 @@
 /*
- * lampa_fixes.js — мелкие исправления Lampa. Версия 1.2.0
+ * lampa_fixes.js — мелкие исправления Lampa. Версия 1.3.0
  *
  * 1. Сезон из названия раздачи.
  *    Lampa ищет номер сезона только в имени файла и папки, а если не нашла — ставит сезон 1.
@@ -17,13 +17,21 @@
  *    серия начинается на самом деле: долгое нажатие на серию в списке файлов → «Начало серии».
  *    Вклейка будет пропускаться, а время из баз плагина «Пропуск заставок» сдвинется на неё же.
  *
+ * 4. Названия дорожек на LG (вместо плагина Tracks.js).
+ *    Телевизор ставит дорожку по умолчанию первой, а Lampa и Tracks.js подписывают дорожки в порядке
+ *    файла, поэтому названия не совпадают со звуком. Здесь дорожки сверяются по языку, каналам и
+ *    кодеку, а если телевизор их не сообщил — с учётом того, что дорожка по умолчанию идёт первой.
+ *
+ *    Там же, если включить: оригинальная озвучка по умолчанию, пока для фильма или сериала
+ *    не выбрана другая дорожка (выбор запоминает плагин Track Remember).
+ *
  * Каждое исправление включается отдельно: Настройки → Исправления Lampa.
  */
 (function () {
     'use strict';
 
     if (window.lampa_fixes_plugin) return;
-    window.lampa_fixes_plugin = '1.2.0';
+    window.lampa_fixes_plugin = '1.3.0';
 
     var COMPONENT = 'lampa_fixes';
 
@@ -669,6 +677,389 @@
         };
     }
 
+    /* ------------------------------ Названия дорожек ------------------------------ */
+
+    function fixTracks() {
+        var work = null;   // идёт торрент на webOS: { data, audio, subs, tv, tvsubs }
+
+        var LANG = { ru: 'rus', en: 'eng', ja: 'jpn', jp: 'jpn', zh: 'chi', zho: 'chi', cn: 'chi', cmn: 'chi', yue: 'chi', ko: 'kor', uk: 'ukr', ua: 'ukr',
+                     es: 'spa', fr: 'fre', fra: 'fre', de: 'ger', deu: 'ger', it: 'ita', pt: 'por', pl: 'pol', cs: 'cze', ces: 'cze', nl: 'dut', nld: 'dut',
+                     be: 'bel', kk: 'kaz', tr: 'tur', sv: 'swe', no: 'nor', da: 'dan', fi: 'fin', hu: 'hun', he: 'heb', hi: 'hin', ar: 'ara' };
+
+        function isWebos() { return Lampa.Platform && Lampa.Platform.is && Lampa.Platform.is('webos'); }
+
+        function lang(value) {
+            value = String(value || '').toLowerCase().split(/[-_]/)[0];
+
+            if (value == 'und' || value == '(null)' || value == 'null' || value == 'mul') return '';
+
+            return LANG[value] || value;
+        }
+
+        function codec(value) {
+            value = String(value || '').toLowerCase().replace(/^audio\/(x-)?/, '').replace(/[^a-z0-9]/g, '');
+
+            if (/^(eac3|ec3|ac3plus|ddp|ddplus|dolbydigitalplus)/.test(value)) return 'eac3';
+            if (/^(ac3|dolbydigital|dd)/.test(value)) return 'ac3';
+            if (/^(dts|dca)/.test(value))             return 'dts';
+            if (/^(truehd|mlp)/.test(value))          return 'truehd';
+            if (/^(aac|mp4a|heaac)/.test(value))      return 'aac';
+            if (/^(pcm|lpcm)/.test(value))            return 'pcm';
+
+            return value;
+        }
+
+        function tag(stream, name) {
+            var tags = stream.tags || {};
+
+            return tags[name] || tags[name.toUpperCase()] || '';
+        }
+
+        function title(stream) {
+            var text = String(tag(stream, 'title') || tag(stream, 'handler_name')).trim();
+
+            return /^(sound|audio|subtitle)\s*handler$/i.test(text) ? '' : text;
+        }
+
+        function only(streams, type) {
+            return (Array.isArray(streams) ? streams : []).filter(function (a) { return a && a.codec_type == type; });
+        }
+
+        function defaultFirst(streams) {
+            var first = streams.filter(function (a) { return a.disposition && a.disposition['default']; })[0];
+
+            return first ? [first].concat(streams.filter(function (a) { return a !== first; })) : streams.slice();
+        }
+
+        // Телевизор не показывает дорожки, которые не умеет играть: убираем их, пока количество не сойдётся
+        function playable(streams, count, drops) {
+            var i, list = streams;
+
+            for (i = 0; i <= drops.length; i++) {
+                if (list.length == count) return list;
+                if (i < drops.length) list = streams.filter(function (a) { return drops[i].indexOf(a.codec_name) < 0; });
+            }
+
+            return null;
+        }
+
+        // Признак годится для сверки, если набор значений у телевизора и в файле одинаковый и в нём есть различия
+        function useful(a, b) {
+            var x = a.slice().sort().join('|'), distinct = {};
+
+            a.forEach(function (v) { distinct[v] = 1; });
+
+            return x === b.slice().sort().join('|') && Object.keys(distinct).length > 1;
+        }
+
+        function match(pool, facts) {
+            var keys = [
+                { weight: 4, tv: function (t) { return t.lang; },     file: function (a) { return lang(tag(a, 'language')); } },
+                { weight: 2, tv: function (t) { return t.channels; }, file: function (a) { return a.channels ? String(a.channels) : ''; } },
+                { weight: 1, tv: function (t) { return t.codec; },    file: function (a) { return codec(a.codec_name); } }
+            ].filter(function (k) { return useful(facts.map(k.tv), pool.map(k.file)); });
+
+            pool = pool.slice();
+
+            return facts.map(function (t) {
+                var best = 0, top = -1;
+
+                pool.forEach(function (a, i) {
+                    var score = 0;
+
+                    keys.forEach(function (k) { if (k.tv(t) === k.file(a)) score += k.weight; });
+
+                    if (score > top) { top = score; best = i; }
+                });
+
+                return pool.splice(best, 1)[0];
+            });
+        }
+
+        // Что сообщил сам телевизор. Запоминаем до того, как подпишем дорожку
+        function fact(track) {
+            if (!track.__lampa_fixes_tv) {
+                Object.defineProperty(track, '__lampa_fixes_tv', {
+                    value: { lang: lang(track.language), channels: track.channels ? String(track.channels) : '', codec: codec(track.codec) }
+                });
+            }
+
+            return track.__lampa_fixes_tv;
+        }
+
+        // Tracks.js, если его не удалили, через мгновение перепишет подписи по-своему, поэтому запись не пропускаем
+        function sign(track, name, value) {
+            var hidden = '__lampa_fixes_' + name;
+
+            if (!Object.prototype.hasOwnProperty.call(track, hidden)) {
+                Object.defineProperty(track, hidden, { value: value, writable: true });
+                Object.defineProperty(track, name, { get: function () { return track[hidden]; }, set: function () {}, enumerable: true, configurable: true });
+            }
+            else track[hidden] = value;
+        }
+
+        function describe(stream) {
+            return {
+                language: tag(stream, 'language'),
+                label: title(stream),
+                extra: { channels: String(stream.channel_layout || stream.channels || '').replace(/\s*\(side\)/i, '').replace(/^stereo$/i, '2.0').replace(/^mono$/i, '1.0'), fourCC: stream.codec_name || '' }
+            };
+        }
+
+        // Список подписей меняем на месте: на него уже ссылаются панель плеера и другие плагины
+        function translate(streams) {
+            var data = work.data, list;
+
+            if (!data.translate || typeof data.translate != 'object') data.translate = {};
+            if (!Array.isArray(data.translate.tracks)) data.translate.tracks = [];
+
+            list = data.translate.tracks;
+            list.length = 0;
+
+            streams.forEach(function (a) { list.push(describe(a)); });
+        }
+
+        function applyAudio() {
+            var list = work.audio, ready;
+
+            if (!work.tv) return list.length && translate(defaultFirst(list));
+            if (!list.length) return;
+
+            ready = playable(list, work.tv.length, [['truehd', 'mlp'], ['truehd', 'mlp', 'dts'], ['dts']]);
+
+            // Не сошлось: лучше показать то, что знает телевизор, чем чужие названия
+            if (!ready) return translate([]);
+
+            ready = match(defaultFirst(ready), work.tv.map(fact));
+
+            ready.forEach(function (stream, i) {
+                sign(work.tv[i], 'language', tag(stream, 'language'));
+                sign(work.tv[i], 'label', title(stream));
+            });
+
+            translate(ready);
+        }
+
+        // Оригинальная озвучка, если дорожку не выбрал ни пользователь, ни Track Remember
+        function original() {
+            var mine = work;
+
+            if (!mine || !mine.tv || Lampa.Storage.get(COMPONENT + '_original', false) + '' !== 'true') return;
+
+            setTimeout(function () {
+                guard(function () {
+                    var card = mine.data.card || {}, need = lang(card.original_language), now, target;
+
+                    if (work !== mine || !need) return;
+
+                    now = mine.tv.filter(function (t) { return t.selected; })[0];
+
+                    if (now && now !== mine.chosen) return;
+
+                    target = mine.tv.filter(function (t) { return lang(t.language) == need && !/коммент|comment/i.test(t.label || ''); })[0];
+
+                    // Первая дорожка и так играет
+                    if (!target || !now && target === mine.tv[0]) return;
+
+                    mine.tv.forEach(function (t) { t.selected = false; });
+
+                    target.enabled  = true;
+                    target.selected = true;
+                    mine.chosen     = target;
+                });
+            }, 300);
+        }
+
+        function applySubs() {
+            var tv = work.tvsubs, list = work.subs, ready;
+
+            if (!tv || !list.length) return;
+
+            tv = tv.filter(function (a) { return a.index !== -1; });
+
+            ready = playable(list, tv.length, [['hdmv_pgs_subtitle'], ['hdmv_pgs_subtitle', 'dvd_subtitle', 'dvb_subtitle']]);
+
+            if (!ready) return;
+
+            match(ready, tv.map(fact)).forEach(function (stream, i) {
+                sign(tv[i], 'language', tag(stream, 'language'));
+                sign(tv[i], 'label', title(stream));
+            });
+        }
+
+        /* Данные о дорожках: от парсера сразу, от TorrServer — точнее, но позже */
+
+        function probe(url, hash, call) {
+            var base  = String(url || '').match(/^(https?:\/\/[^\/?#]+(?:\/[^?#]*?)?)\/(?:stream|play)(?:\/|\?|$)/);
+            var index = String(url || '').match(/[?&]index=(\d+)/);
+            var auth  = null, xhr;
+
+            if (!base || !index || !hash) return;
+
+            if (Lampa.Storage.field('torrserver_auth')) {
+                auth = 'Basic ' + btoa(unescape(encodeURIComponent(Lampa.Storage.get('torrserver_login', '') + ':' + (Lampa.Storage.value ? Lampa.Storage.value('torrserver_password', '') : Lampa.Storage.get('torrserver_password', '')))));
+            }
+
+            function done(json) { if (json && Array.isArray(json.streams)) guard(function () { call(json.streams); }); }
+
+            // «Пропуск заставок» спрашивает то же самое — берём из его кэша, чтобы не запускать ffprobe дважды
+            if (window.__lampa_ffp__ && typeof window.__lampa_ffp__.get == 'function') {
+                window.__lampa_ffp__.get(base[1], hash.toLowerCase(), parseInt(index[1], 10), auth, 30000).then(function (r) { if (r && r.status == 200) done(r.json); }, function () {});
+
+                return;
+            }
+
+            xhr = new XMLHttpRequest();
+            xhr.open('GET', base[1] + '/ffp/' + hash + '/' + index[1], true);
+            xhr.timeout = 30000;
+
+            if (auth) xhr.setRequestHeader('Authorization', auth);
+
+            xhr.onload = function () {
+                var json = null;
+
+                try { json = JSON.parse(xhr.responseText); } catch (e) {}
+
+                if (xhr.status == 200) done(json);
+            };
+
+            xhr.send();
+        }
+
+        function begin(data) {
+            work = null;
+
+            if (!data || !data.torrent_hash || data.voiceovers || !enabled('tracks') || !isWebos()) return;
+            if (!/\/(stream|play)(\/|\?)/.test(String(data.url))) return;
+
+            var mine = work = { data: data, audio: only(data.ffprobe, 'audio'), subs: only(data.ffprobe, 'subtitle'), tv: null, tvsubs: null };
+
+            applyAudio();
+
+            // Парсер описывает один файл раздачи, у остальных серий дорожки могут быть другими
+            if (mine.audio.length && !data.episode) return;
+
+            probe(data.url, data.torrent_hash, function (streams) {
+                if (work !== mine || !only(streams, 'audio').length) return;
+
+                mine.audio = only(streams, 'audio');
+                mine.subs  = only(streams, 'subtitle');
+
+                applyAudio();
+                applySubs();
+
+                // Сообщаем панели и Track Remember, что подписи уточнились
+                if (Lampa.PlayerPanel && Lampa.PlayerPanel.updateTranslate && data.translate) Lampa.PlayerPanel.updateTranslate('tracks', data.translate.tracks);
+
+                original();
+            });
+        }
+
+        Lampa.Player.listener.follow('create', function (e) { guard(function () { begin(e && e.data); }); });
+        Lampa.Player.listener.follow('destroy', function () { work = null; });
+
+        // Подписываем дорожки раньше, чем их получат остальные плагины
+        var bus = Lampa.PlayerVideo.listener, send = bus.send;
+
+        bus.send = function (type, e) {
+            if (work && e) {
+                guard(function () {
+                    if (type == 'webos_tracks' && e.tracks) { work.tv = [].slice.call(e.tracks); applyAudio(); }
+                    if (type == 'webos_subs' && e.subs)     { work.tvsubs = [].slice.call(e.subs); applySubs(); }
+                });
+            }
+
+            var result = send.apply(this, arguments);
+
+            if (work && type == 'webos_tracks') guard(original);
+
+            return result;
+        };
+
+        /* Сведения о дорожках под единственным файлом раздачи */
+
+        var opened = false;
+
+        Lampa.Listener.follow('torrent_file', function (e) {
+            if (e.type == 'list_open')  opened = true;
+            if (e.type == 'list_close') opened = false;
+
+            if (e.type != 'render' || !opened || !e.items || e.items.length != 1 || !enabled('tracks')) return;
+
+            setTimeout(function () {
+                // Tracks.js ещё установлен и уже показывает то же самое
+                if (e.item.next('.tracks-loading,.tracks-metainfo').length) return;
+
+                guard(function () {
+                    var ready = only(e.element.ffprobe, 'audio').length ? e.element.ffprobe : null;
+
+                    if (ready) info(e, ready);
+                    else probe(e.element.url, e.element.torrent_hash, function (streams) { info(e, streams); });
+                });
+            }, 300);
+        });
+
+        function rate(stream, big) {
+            var bits = parseInt(stream.bit_rate || tag(stream, 'BPS') || tag(stream, 'BPS-eng'), 10);
+
+            if (!bits) return '';
+
+            return big ? Math.round(bits / 1000000) + ' ' + Lampa.Lang.translate('speed_mb') : Math.round(bits / 1000) + ' ' + Lampa.Lang.translate('speed_kb');
+        }
+
+        function info(e, streams) {
+            if (!opened || !document.body.contains(e.item[0])) return;
+
+            var html = document.createElement('div');
+
+            html.className = 'lampa-fixes-info';
+
+            function block(name, rows) {
+                if (!rows.length) return;
+
+                var head = document.createElement('div');
+
+                head.className = 'lampa-fixes-info__title';
+                head.textContent = Lampa.Lang.translate(name);
+                html.appendChild(head);
+
+                rows.forEach(function (cells) {
+                    var row = document.createElement('div');
+
+                    row.className = 'lampa-fixes-info__row selector';
+
+                    cells.forEach(function (text, i) {
+                        var cell = document.createElement('div');
+
+                        if (i == 1) cell.className = 'wide';
+
+                        cell.textContent = text;
+                        row.appendChild(cell);
+                    });
+
+                    $(row).on('hover:focus', function () { Lampa.Modal.scroll().update($(row)); });
+                    html.appendChild(row);
+                });
+            }
+
+            function names(s) {
+                return { subrip: 'SRT', hdmv_pgs_subtitle: 'PGS', mov_text: 'MOV TEXT' }[s.codec_name] || String(s.codec_name || '').toUpperCase();
+            }
+
+            block('extensions_hpu_video', only(streams, 'video').slice(0, 1).map(function (s) { return [s.width && s.height ? s.width + '×' + s.height : '', '', names(s), rate(s, true)]; }));
+            block('player_tracks', only(streams, 'audio').map(function (s, i) { return [(i + 1) + '  ' + tag(s, 'language').toUpperCase(), title(s), names(s), describe(s).extra.channels, rate(s)]; }));
+            block('player_subs', only(streams, 'subtitle').map(function (s, i) { return [(i + 1) + '  ' + tag(s, 'language').toUpperCase(), title(s), names(s)]; }));
+
+            if (!html.children.length) return;
+
+            e.item.after(html);
+
+            if (Lampa.Controller.enabled().name == 'modal') Lampa.Controller.toggle('modal');
+        }
+
+        $('body').append('<style>.lampa-fixes-info__title{margin:1.2em 0 .6em;opacity:.5;font-weight:600}.lampa-fixes-info__row{display:flex;background:rgba(0,0,0,.22);border-radius:.3em;padding:.9em 1em;margin-bottom:.6em;line-height:1.2}.lampa-fixes-info__row.focus{background:rgba(255,255,255,.1)}.lampa-fixes-info__row>div{flex-shrink:0;margin-right:1.4em}.lampa-fixes-info__row>div:last-child{margin-right:0}.lampa-fixes-info__row>.wide{flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis}</style>');
+    }
+
     function guard(run) {
         try { run(); } catch (e) { log(e && e.message); }
     }
@@ -710,12 +1101,30 @@
             param: { name: COMPONENT + '_start', type: 'trigger', default: true },
             field: {
                 name: 'Начало серии',
-                description: 'Пропускать заставки, вклеенные перед серией. Задаётся для раздачи: долгое нажатие на серию в списке файлов → «Начало серии». Версия плагина ' + window.lampa_fixes_plugin
+                description: 'Пропускать заставки, вклеенные перед серией. Задаётся для раздачи: долгое нажатие на серию в списке файлов → «Начало серии»'
+            }
+        });
+
+        Lampa.SettingsApi.addParam({
+            component: COMPONENT,
+            param: { name: COMPONENT + '_tracks', type: 'trigger', default: true },
+            field: {
+                name: 'Названия дорожек на LG',
+                description: 'Подписывать звуковые дорожки в том порядке, в котором их даёт телевизор. Заменяет плагин Tracks.js'
+            }
+        });
+
+        Lampa.SettingsApi.addParam({
+            component: COMPONENT,
+            param: { name: COMPONENT + '_original', type: 'trigger', default: false },
+            field: {
+                name: 'Оригинальная озвучка по умолчанию',
+                description: 'На LG включать дорожку на языке оригинала, пока вы не выбрали другую. Версия плагина ' + window.lampa_fixes_plugin
             }
         });
     }
 
-    [settings, fixSeason, fixButton, fixStart].forEach(function (run) {
+    [settings, fixSeason, fixButton, fixStart, fixTracks].forEach(function (run) {
         try { run(); } catch (e) { log(run.name, e && e.message); }
     });
 

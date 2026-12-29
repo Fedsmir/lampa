@@ -1,6 +1,6 @@
 /* Lampa Improved Subtitles 1.1.7 (c) 2026 Adam Benhassen, MIT License
  * https://github.com/adambenhassen/lampa-improved-subtitles
- * Доработка ass6: полное оформление ASS через libass (JASSUB) из комплекта Lampa, шрифты из MKV,
+ * Доработка ass7: полное оформление ASS через libass (JASSUB) из комплекта Lampa, шрифты из MKV,
  * размер и положение реплик, затемнение в HDR, ремонт тегов с потерянными скобками, внешние файлы .ass,
  * память о субтитрах по языку и названию */
 var MatroskaSubtitles;
@@ -4830,7 +4830,7 @@ var MatroskaSubtitles;
 
 (function() {
     "use strict";
-    var LIBASS_SUBS_VERSION = "1.1.7-ass6";
+    var LIBASS_SUBS_VERSION = "1.1.7-ass7";
     var DEBUG = false;
     try {
         DEBUG = localStorage.getItem("libass_debug") === "1";
@@ -6473,7 +6473,7 @@ var MatroskaSubtitles;
         timeLoop = setInterval(function() {
             var t = curTime();
             renderDomAt(t);
-            if (!(manual && curTrack < 0 && curTrack2 < 0)) {
+            if (needInner()) {
                 if (container === "mp4") mp4Ensure(t); else {
                     ensureRegionForTime(t);
                     ensureAhead(t);
@@ -6555,7 +6555,10 @@ var MatroskaSubtitles;
     function installExt() {
         for (var i = 0; i < lampaSubs.length; i++) {
             var sub = lampaSubs[i], num = EXT_BASE + i;
-            if (tracks[num]) continue;
+            if (tracks[num]) {
+                if (!tracks[num].slang) tracks[num].slang = sub.__info && sub.__info.lang || "";
+                continue;
+            }
             tracks[num] = {
                 num: num,
                 type: "srt",
@@ -6564,10 +6567,15 @@ var MatroskaSubtitles;
                 header: FALLBACK_HEADER,
                 cues: [],
                 ext: true,
+                info: sub.__info || {},
+                slang: sub.__info && sub.__info.lang || "",
                 url: sub.url,
                 text: typeof sub.text === "string" ? sub.text : null
             };
-            if (extCues[sub.url]) copyCues(num, extCues[sub.url]);
+            if (extCues[sub.url]) {
+                copyCues(num, extCues[sub.url]);
+                learnExt(sub.url);
+            }
         }
     }
     function parseSrt(text) {
@@ -6628,6 +6636,7 @@ var MatroskaSubtitles;
             extCues[url] = cues;
             var num = extTrackNum(url);
             if (num >= 0 && !tracks[num].cues.length) copyCues(num, cues);
+            learnExt(url);
             hud("ext sub: " + cues.length + " cues");
             if (done) done(true);
         }).catch(function(e) {
@@ -6654,8 +6663,8 @@ var MatroskaSubtitles;
         }
     }
     function trackLabel(td) {
-        if (td.ext) return esc(td.lang) + (td.cues.length ? "  (" + td.cues.length + ")" : extLoading[td.url] ? "  (loading…)" : "");
-        return "Track " + td.num + "  " + esc(td.lang || td.type) + (td.name ? " · " + esc(td.name) : "") + (td.forced && subKind(td) !== "signs" ? " · forced" : "") + "  (" + td.cues.length + ")";
+        if (td.ext) return extTitle(td) + (td.cues.length ? "  (" + td.cues.length + ")" : extLoading[td.url] ? "  (loading…)" : "");
+        return "Track " + td.num + "  " + esc(td.lang || subLang(td) || td.type) + (td.name ? " · " + esc(td.name) : "") + (td.forced && subKind(td) !== "signs" ? " · forced" : "") + "  (" + td.cues.length + ")";
     }
     function renderTrack(v, num) {
         if (!tracks[num]) return;
@@ -6670,7 +6679,7 @@ var MatroskaSubtitles;
         for (var i = 0; i < s.length; i++) h = h * 33 + s.charCodeAt(i) >>> 0;
         return "libass_track_" + h.toString(36);
     }
-    /* ---- Память о выбранных субтитрах (ass6) ----
+    /* ---- Память о выбранных субтитрах (ass6, внешние файлы — ass7) ----
      * Раньше хранился только номер дорожки в раздаче. Теперь — язык, тип (полные, надписи, для глухих) и название:
      * 1) для раздачи, 2) для фильма или сериала, 3) последний выбор вообще, 4) язык интерфейса. */
     var PICK_KEY = "libass_picks", PICK_LIMIT = 300;
@@ -6682,15 +6691,16 @@ var MatroskaSubtitles;
     };
     var LANG_NAMES = [ [ "rus", /(^|[^a-zа-яё])(рус|rus(sian)?([^a-z]|$))/i ], [ "ukr", /(^|[^a-zа-яё])(укр|ukr(ainian)?([^a-z]|$))/i ], [ "eng", /(^|[^a-zа-яё])(англ|eng(lish)?([^a-z]|$))/i ], [ "jpn", /(^|[^a-zа-яё])(япон|jap(anese)?([^a-z]|$))/i ], [ "chi", /(^|[^a-zа-яё])(кита|chi(nese)?([^a-z]|$))/i ], [ "spa", /(^|[^a-zа-яё])(испан|spa(nish)?([^a-z]|$))/i ] ];
     function subLang(td) {
-        var l = td.ext ? "" : String(td.lang || "").toLowerCase().split(/[-_]/)[0];
+        var l = String((td.ext ? td.slang : td.lang) || "").toLowerCase().split(/[-_]/)[0];
         if (l === "und" || l === "mul" || l === "zxx") l = "";
         if (l) return LANG3[l] || l;
-        var name = String(td.ext ? td.lang : td.name || "");
+        var name = String(td.ext ? extNote(td) : td.name || "");
         for (var i = 0; i < LANG_NAMES.length; i++) if (LANG_NAMES[i][1].test(name)) return LANG_NAMES[i][0];
-        return "";
+        // по стандарту Matroska отсутствующий язык означает английский
+        return !td.ext && td.lang === undefined ? "eng" : "";
     }
     function subKind(td) {
-        var n = String(td.ext ? td.lang : td.name || "");
+        var n = String(td.ext ? extNote(td) : td.name || "");
         if (/коммент|comment/i.test(n)) return "comment";
         if (/полн|full|dialog|диалог/i.test(n)) return "full";
         if (/надпис|вывес|песн|форс|частич|signs?([^a-z]|$)|songs?([^a-z]|$)|forced|typeset/i.test(n)) return "signs";
@@ -6698,7 +6708,8 @@ var MatroskaSubtitles;
         return td.forced ? "signs" : "full";
     }
     function subName(td) {
-        return String(td.ext ? td.lang : td.name || "").toLowerCase().replace(/ё/g, "е").replace(/[^a-zа-я0-9]+/g, " ").trim();
+        // у внешних файлов номер серии в имени меняется, поэтому цифры не учитываем
+        return String(td.ext ? extNote(td).replace(/\d+/g, "#") : td.name || "").toLowerCase().replace(/ё/g, "е").replace(/[^a-zа-я0-9]+/g, " ").trim();
     }
     function describeSub(td) {
         return {
@@ -6710,19 +6721,25 @@ var MatroskaSubtitles;
         };
     }
     function readPicks() {
+        var p = null, k;
         try {
-            var p = JSON.parse(localStorage.getItem(PICK_KEY) || "{}");
-            if (p && typeof p === "object") return {
-                t: p.t || {},
-                m: p.m || {},
-                last: p.last || null
-            };
+            p = JSON.parse(localStorage.getItem(PICK_KEY) || "{}");
         } catch (e) {}
-        return {
-            t: {},
-            m: {},
-            last: null
-        };
+        if (!p || typeof p !== "object") p = {};
+        p.t = p.t || {};
+        p.m = p.m || {};
+        p.last = p.last || null;
+        if (p.v !== 7) {
+            // ass6 принимала за последний выбор старый номер дорожки, хотя пользователь её мог и не выбирать
+            if (p.last && !Object.keys(p.m).some(function(id) {
+                return p.m[id].at === p.last.at;
+            })) p.last = null;
+            [ p.t, p.m ].forEach(function(map) {
+                for (k in map) if (map[k].ext && map[k].name === "subtitle") map[k].name = "";
+            });
+            p.v = 7;
+        }
+        return p;
     }
     function writePicks(p) {
         [ p.t, p.m ].forEach(function(map) {
@@ -6766,8 +6783,20 @@ var MatroskaSubtitles;
         p.t[key] = d;
         if (old) p.t[key].second = old;
         if (title) p.m[title] = copySub(d);
-        if (td && !td.ext) p.last = copySub(d);
+        if (td && (!td.ext || d.lang)) p.last = lastSub(d);
+        extUser = td && td.ext ? td.url : null;
+        autoPicked = false;
         writePicks(p);
+    }
+    function lastSub(d) {
+        return {
+            num: d.ext ? -1 : d.num,
+            lang: d.lang,
+            kind: d.kind,
+            name: d.ext ? "" : d.name,
+            ext: 0,
+            at: d.at
+        };
     }
     function copySub(d) {
         var r = {}, k;
@@ -6790,8 +6819,8 @@ var MatroskaSubtitles;
         }).forEach(function(n) {
             var td = tracks[n], x = describeSub(td), named = d.name && d.name === x.name, score;
             if (!!d.ext !== !!x.ext) return;
-            if (d.lang && x.lang ? d.lang !== x.lang : !(named || same && d.num === x.num)) return;
-            score = 10 + kindScore(d.kind, x.kind) * 2 + (named ? 6 : 0) + (same && d.num === x.num ? 2 : 0) + (td.def ? 1 : 0);
+            if (d.lang && x.lang ? d.lang !== x.lang : !(d.ext || named || same && d.num === x.num)) return;
+            score = 10 + kindScore(d.kind, x.kind) * 2 + (named ? 6 : 0) + (same && !d.ext && d.num === x.num ? 2 : 0) + (d.lang && d.lang === x.lang ? 3 : 0) + (td.def ? 1 : 0);
             if (score > top) {
                 top = score;
                 best = n;
@@ -6809,6 +6838,80 @@ var MatroskaSubtitles;
         }
         renderTrack(v, num);
     }
+    var autoPicked = false, extUser = null, extWait = 0;
+    function uiLang() {
+        return LANG3[Lampa.Storage.get("language", "ru")] || "eng";
+    }
+    // Внешний файл из раздачи, если внутри видео нужного языка нет: сначала с тем же языком, потом с неизвестным
+    function extFor(lang) {
+        var found = -1, spare = -1;
+        if (!/link=[a-f0-9]+/i.test(streamUrl || "")) return -1;
+        Object.keys(tracks).map(Number).sort(function(a, b) {
+            return a - b;
+        }).forEach(function(n) {
+            var td = tracks[n], l;
+            if (!td.ext || subKind(td) === "comment" || subKind(td) === "signs") return;
+            l = subLang(td);
+            if (l && l === lang) {
+                if (found < 0) found = n;
+            } else if (!l && spare < 0) spare = n;
+        });
+        return found >= 0 ? found : spare;
+    }
+    // Внешний файл был выбран раньше, но список ещё не пришёл: не включаем пока ничего другого
+    function waitExt(v) {
+        if (!extWait) extWait = Date.now() + 8e3;
+        if (Date.now() >= extWait) return false;
+        clearTimeout(updTimer);
+        updTimer = setTimeout(function() {
+            autoPick(v);
+        }, 1e3);
+        return true;
+    }
+    // Нужны ли реплики изнутри видео. Если выбран внешний файл, второй поток не качаем
+    function needInner() {
+        function inner(n) {
+            return n >= 0 && !(tracks[n] && tracks[n].ext);
+        }
+        return !manual || inner(curTrack) || inner(curTrack2);
+    }
+    // Язык внешнего файла по тексту
+    function langOfCues(cues) {
+        var text = "", i, ru, uk, cyr, lat, jp, han;
+        for (i = 0; i < cues.length && text.length < 6e3; i++) text += " " + String(cues[i].text || "").replace(/\{[^}]*\}|<[^>]*>|\\[Nnh]/g, " ");
+        function count(re) {
+            return (text.match(re) || []).length;
+        }
+        cyr = count(/[а-яёіїєґ]/gi);
+        lat = count(/[a-z]/gi);
+        jp = count(/[\u3040-\u30ff]/g);
+        han = count(/[\u4e00-\u9fff]/g);
+        if (cyr > 20 && cyr > lat) {
+            ru = count(/[ыэъё]/gi);
+            uk = count(/[іїєґ]/gi);
+            return uk > ru ? "ukr" : "rus";
+        }
+        if (jp > 20) return "jpn";
+        if (han > 20) return "chi";
+        return "";
+    }
+    // Файл загружен: узнали язык, дополняем память
+    function learnExt(url) {
+        var num = extTrackNum(url), td = tracks[num], l, p, own, title, about;
+        if (!td) return;
+        if (!subLang(td) && (l = langOfCues(extCues[url] || []))) td.slang = l;
+        l = subLang(td);
+        if (!l || extUser !== url) return;
+        p = readPicks();
+        own = p.t[trackKey()];
+        title = titleKey();
+        about = title && p.m[title];
+        if (!own || !own.ext) return;
+        own.lang = l;
+        if (about && about.at === own.at) about.lang = l;
+        p.last = lastSub(own);
+        writePicks(p);
+    }
     function autoPick(v) {
         if (!manual) {
             try {
@@ -6822,7 +6925,12 @@ var MatroskaSubtitles;
             return;
         }
         if (tracks[curTrack] && tracks[curTrack].cues.length) return;
-        var best = -1, bc = 0;
+        var best = -1, bc = 0, eng = findSub({
+            lang: "eng",
+            kind: "full",
+            name: ""
+        }, false);
+        if (eng >= 0) return renderTrack(v, eng);
         for (var n in tracks) if (!tracks[n].ext && tracks[n].cues.length > bc) {
             bc = tracks[n].cues.length;
             best = +n;
@@ -6855,16 +6963,18 @@ var MatroskaSubtitles;
                 showSub(v, num);
                 return true;
             }
+            if (own.ext && waitExt(v)) return true;
         } else if (old === -1) {
             return manual = true;
-        } else if (old >= 0 && tracks[old]) {
-            // выбор из прежних версий: был только номер, дополняем языком и типом
+        } else if (old >= 0 && tracks[old] && (subLang(tracks[old]) === uiLang() || extFor(uiLang()) < 0)) {
+            // Выбор из прежних версий: был только номер, дополняем языком и типом. Выбор внешнего файла
+            // они не сохраняли, поэтому номеру чужого языка при наличии такого файла не верим
             var d = describeSub(tracks[old]);
             d.at = Date.now();
             if (own && own.second) d.second = own.second;
             p.t[trackKey()] = d;
-            if (!p.last) p.last = copySub(d);
             writePicks(p);
+            autoPicked = true;
             showSub(v, old);
             return true;
         }
@@ -6872,19 +6982,102 @@ var MatroskaSubtitles;
         var title = titleKey(), about = title && p.m[title];
         if (about && about.off) return manual = true;
         num = about ? findSub(about, false) : -1;
+        if (num < 0 && about && about.ext && waitExt(v)) return true;
         if (num < 0 && !haveTracks) return false;
         var mode = Lampa.Storage.get("libass_new", "on") + "";
         if (num < 0 && mode === "off") return manual = true;
         if (num < 0 && p.last) num = findSub(p.last, false);
         if (num < 0) num = findSub({
-            lang: LANG3[Lampa.Storage.get("language", "ru")] || "",
+            lang: uiLang(),
             kind: "full",
             name: ""
         }, false);
+        if (num < 0) num = extFor(p.last && p.last.lang || uiLang());
         if (num < 0) return false;
-        hud("remembered: " + (about ? "title" : p.last ? "last" : "language") + " -> " + num);
+        autoPicked = true;
+        hud("auto pick -> " + num);
         showSub(v, num);
         return true;
+    }
+    /* ---- Внешние файлы: один список из двух источников ----
+     * Lampa сначала даёт список по именам файлов, потом заменяет его ответом TorrServer с другими адресами
+     * и подписями. Это одни и те же файлы: оставляем первый адрес и дополняем языком. */
+    function baseOf(name) {
+        return String(name || "").replace(/^.*\//, "").replace(/\.(ass|ssa|srt|vtt|sub|sup|mkv|mp4|avi|m2ts|ts)$/i, "");
+    }
+    function fileOf(url) {
+        var m = /\/stream\/([^?#]+)/.exec(url || "");
+        try {
+            return m ? baseOf(decodeURIComponent(m[1])) : "";
+        } catch (e) {
+            return "";
+        }
+    }
+    function extInfo(sub) {
+        var server = /\/subs\/[a-f0-9]+\/\d+/i.test(sub.url), label = String(sub.label || ""), full, m;
+        if (server) {
+            // «RU · папка - имя файла · ASS»
+            full = label.replace(/^[A-Z]{2,3} · /, "").replace(/ · ASS$/, "");
+            return {
+                server: true,
+                title: full,
+                lang: sub.lang && sub.lang !== "und" ? sub.lang : "",
+                ass: !!sub.ass || /^(ass|ssa)$/i.test(sub.format || "")
+            };
+        }
+        m = fileOf(sub.url);
+        return {
+            file: m,
+            folder: m ? label : "",
+            title: m || "",
+            lang: sub.lang && sub.lang !== "und" ? sub.lang : "",
+            ass: /\.(ass|ssa)(\?|#|$)/i.test(sub.url)
+        };
+    }
+    function mergeSubs(list) {
+        list.forEach(function(sub) {
+            var info = extInfo(sub), i, near = [], known;
+            for (i = 0; i < lampaSubs.length; i++) if (lampaSubs[i].url === sub.url) return;
+            if (info.server) {
+                if (lampaSubs.some(function(a) {
+                    return a.__info.claimed === sub.url;
+                })) return;
+                near = lampaSubs.filter(function(a) {
+                    var t = a.__info;
+                    return t.file && !t.claimed && (info.title === t.file || info.title.slice(-t.file.length - 3) === " - " + t.file);
+                });
+                known = near.filter(function(a) {
+                    var dir = info.title.slice(0, -a.__info.file.length - 3).toLowerCase();
+                    return dir && a.__info.folder.toLowerCase().indexOf(dir) >= 0;
+                })[0] || near[0];
+                if (known) {
+                    known.__info.claimed = sub.url;
+                    known.__info.lang = known.__info.lang || info.lang;
+                    return;
+                }
+            }
+            var copy = {
+                url: sub.url,
+                label: sub.label,
+                language: sub.language,
+                title: sub.title,
+                text: sub.text
+            };
+            copy.__info = info;
+            lampaSubs.push(copy);
+        });
+    }
+    // Чем файл отличается от видео: папка и хвост имени («Rus Sub AniLibria», «.forced»)
+    function extNote(td) {
+        var info = td.info || {}, own = fileOf(streamUrl), rest;
+        if (!info.title) return String(td.lang || "") === "Subtitle" ? "" : String(td.lang || "");
+        rest = own && info.title.indexOf(own) >= 0 ? info.title.replace(own, " ") : own ? "" : info.title;
+        return ((info.folder || "") + " " + rest).replace(/^[\s.\-_]+|[\s.\-_]+$/g, "").replace(/\s+/g, " ");
+    }
+    function extTitle(td) {
+        var note = extNote(td), info = td.info || {};
+        if (!info.title) return esc(note || "Внешние субтитры");
+        return "Внешние · " + esc([ subLang(td), note, info.ass ? "ASS" : "" ].filter(Boolean).join(" · "));
     }
     function scheduleUpdate(v) {
         if (typeof document === "undefined") return;
@@ -6903,11 +7096,13 @@ var MatroskaSubtitles;
         var items = list.map(function(td) {
             return {
                 title: trackLabel(td) + (td.num === curTrack ? "  ✓" : ""),
+                selected: td.num === curTrack,
                 num: td.num
             };
         });
         items.push({
-            title: "Off",
+            title: "Off" + (manual && curTrack < 0 ? "  ✓" : ""),
+            selected: manual && curTrack < 0,
             off: true
         });
         var SIZES = {
@@ -7201,7 +7396,7 @@ var MatroskaSubtitles;
             });
         }
         Lampa.Select.show({
-            title: "Subtitles",
+            title: "Выбор субтитров",
             items: items,
             onBack: back,
             onSelect: function(a) {
@@ -7881,9 +8076,14 @@ var MatroskaSubtitles;
                     return s && typeof s.url === "string" && (/^(https?:|blob:)/i.test(s.url) || typeof s.text === "string");
                 });
                 if (!files.length) return;
-                lampaSubs = files;
+                mergeSubs(files);
                 hud("player subs: " + lampaSubs.length);
                 installExt();
+                // список пришёл позже, чем мы сами выбрали дорожку: выбираем заново с учётом внешних файлов
+                if (autoPicked) {
+                    autoPicked = manual = false;
+                    curTrack = -1;
+                }
                 scheduleUpdate(video());
             });
             // dropped when the player closes and when it starts another item
@@ -7895,6 +8095,9 @@ var MatroskaSubtitles;
                     extLoading = {};
                     extPicked = null;
                     extPicked2 = null;
+                    extUser = null;
+                    extWait = 0;
+                    autoPicked = false;
                 });
             });
             Lampa.PlayerVideo.listener.follow("timeupdate", function(e) {

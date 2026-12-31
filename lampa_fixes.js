@@ -1,5 +1,5 @@
 /*
- * lampa_fixes.js — мелкие исправления Lampa. Версия 1.4.0
+ * lampa_fixes.js — мелкие исправления Lampa. Версия 1.4.1
  *
  * 1. Сезон из названия раздачи.
  *    Lampa ищет номер сезона только в имени файла и папки, а если не нашла — ставит сезон 1.
@@ -29,7 +29,9 @@
  *    Плагин Jellyfin либо просит файл целиком, либо всегда требует H.264 и AAC. Здесь, как в приложении
  *    Jellyfin: если телевизор умеет выбранный звук, играет исходный файл, а если нет (DTS, TrueHD),
  *    видео копируется и преобразуется только звук. Если так не пошло — возвращается поток плагина.
- *    Там же короткие HLS-сегменты, как в приложении.
+ *    Пока видео идёт без пережатия, «Авто» качество не меняет: оно и так исходное, а понижение
+ *    включило бы пережатие. Выбор качества в меню работает как раньше.
+ *    Там же короткие HLS-сегменты, как в приложении: без них плеер зависает при просмотре не с начала.
  *
  * Каждое исправление включается отдельно: Настройки → Исправления Lampa.
  */
@@ -37,7 +39,7 @@
     'use strict';
 
     if (window.lampa_fixes_plugin) return;
-    window.lampa_fixes_plugin = '1.4.0';
+    window.lampa_fixes_plugin = '1.4.1';
 
     var COMPONENT = 'lampa_fixes';
 
@@ -1076,7 +1078,7 @@
         var MARK = '&LampaFixes=reserve'; // метка запасного адреса: его не трогаем
         var failed = {};            // серии, у которых поток без пережатия не пошёл
         var known = {};             // подробности о файлах: id -> MediaSources
-        var now = null;             // что играет: {id, key, height, full}
+        var now = null;             // что играет: {id, src, height, first, full}
         var session = null;         // преобразование, запущенное нами, а не плагином
 
         function parse(src) {
@@ -1211,7 +1213,7 @@
 
         // Короткие сегменты: то же, что делает галочка в приложении
         function shorten(src) {
-            if (String(Lampa.Storage.get(COMPONENT + '_jf_short', false)) !== 'true' || !/\.m3u8\?/i.test(src)) return src;
+            if (!enabled('jf_short') || !/\.m3u8\?/i.test(src)) return src;
             var p = parse(src);
             if (!p) return src;
             put(p, 'SegmentLength', 1);
@@ -1230,6 +1232,7 @@
                 now.full = height >= (info && info.video.Height || now.first);
                 now.height = height;
             }
+            now.src = src;
 
             if (enabled('jf') && now.full && !failed[p.id]) {
                 if (info && fileOk(info) && soundOk(info.audio) && (!info.main || !info.audio || info.audio.Index === info.main.Index)) how = 'file';
@@ -1286,6 +1289,41 @@
             }
             return original.call(this, r.src, change);
         };
+
+        // Меню пишет выбранное качество на кнопку до события, а «Авто» кнопку не трогает
+        function byHand(name) {
+            var text = Lampa.PlayerPanel.render().find('.player-panel__quality').text();
+            return text === String(name) || text === Lampa.Utils.qualityToText(name);
+        }
+
+        // Смена качества, пока видео идёт без пережатия. Вернёт null, если её надо пропустить
+        function steady(e) {
+            var playing = window.lampa_jf_stream, next = parse(e && e.url), old;
+            if (!next || !now || !playing || playing.how === 'plain' || playing.id !== next.id || now.id !== next.id) return e;
+            if (byHand(e.name)) return e;
+            old = parse(now.src);
+            if (!old) return e;
+            if (old.q.audiostreamindex === next.q.audiostreamindex) {
+                log('jellyfin: «Авто» просит', e.name, '— видео и так без пережатия');
+                return null;
+            }
+            if ((parseInt(next.q.maxheight, 10) || 0) >= now.height) return e;
+            // Сменили звук, а плагин думает, что качество уже понижено: берём прежнее с новой дорожкой
+            put(old, 'AudioStreamIndex', next.q.audiostreamindex);
+            put(old, 'PlaySessionId', next.q.playsessionid);
+            return { name: data().quality_switched, url: build(old, /\/master\.m3u8\?/i.test(e.url) ? 'master.m3u8' : 'main.m3u8') };
+        }
+
+        // Останавливаем событие здесь: его обработчик в Lampa сразу закрывает видео
+        var panel = Lampa.PlayerPanel && Lampa.PlayerPanel.listener;
+        if (panel && typeof panel.send === 'function' && Lampa.Utils && Lampa.Utils.qualityToText) {
+            var send = panel.send;
+            panel.send = function (type, e) {
+                var event = e;
+                if (type === 'quality') guard(function () { event = steady(e); });
+                return event === null ? this : send.call(this, type, event);
+            };
+        }
 
         // Заранее узнаём о следующих сериях: плагин передаёт подробности только о той, с которой начали
         function ahead() {
@@ -1393,10 +1431,10 @@
 
         Lampa.SettingsApi.addParam({
             component: COMPONENT,
-            param: { name: COMPONENT + '_jf_short', type: 'trigger', default: false },
+            param: { name: COMPONENT + '_jf_short', type: 'trigger', default: true },
             field: {
                 name: 'Jellyfin: короткие HLS-сегменты',
-                description: 'То же, что «Использовать короткие HLS сегменты» в приложении. Может помочь, если плеер зависает при перемотке. Версия плагина ' + window.lampa_fixes_plugin
+                description: 'То же, что «Использовать короткие HLS сегменты» в приложении. Без них плеер зависает, если смотреть не с начала. Версия плагина ' + window.lampa_fixes_plugin
             }
         });
     }

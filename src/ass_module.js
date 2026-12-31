@@ -161,6 +161,8 @@
     }
     function hdrDetect(buf, url) {
         var g = gen;
+        // Jellyfin пережимает видео в H.264: на экране уже не HDR, каким бы ни был файл
+        if (jf && jf.converted) return hdrSet("sdr", "jellyfin");
         if (buf && hdrSet(hdrFromMkv(buf), "mkv")) return;
         var names = [ url ];
         try {

@@ -37,7 +37,7 @@ mod = read('ass_module.js')
 def rep(a,b,n=1):
     global s
     assert s.count(a)==n,(s.count(a),a[:90]); s=s.replace(a,b)
-rep('LIBASS_SUBS_VERSION = "1.1.7"','LIBASS_SUBS_VERSION = "1.1.7-ass7"')
+rep('LIBASS_SUBS_VERSION = "1.1.7"','LIBASS_SUBS_VERSION = "1.1.7-ass8"')
 # порядок строк из MKV
 rep('const e = o.text.split(",");','const e = o.text.split(",");\n                            o.readOrder = parseInt(e[0], 10);')
 rep('    function renderDomAt(t) {\n        ensureBox();',mod+'    function renderDomAt(t) {\n        ensureBox();')
@@ -193,13 +193,7 @@ rep('''                lampaSubs = files;
 ''')
 rep('''                installExt();
                 scheduleUpdate(video());
-''','''                installExt();
-                // список пришёл позже, чем мы сами выбрали дорожку: выбираем заново с учётом внешних файлов
-                if (autoPicked) {
-                    autoPicked = manual = false;
-                    curTrack = -1;
-                }
-                scheduleUpdate(video());
+''','''                extArrived();
 ''')
 rep('            hud("ext sub: " + cues.length + " cues");\n','            learnExt(url);\n            hud("ext sub: " + cues.length + " cues");\n')
 rep('''                    extPicked = null;
@@ -209,6 +203,7 @@ rep('''                    extPicked = null;
                     extUser = null;
                     extWait = 0;
                     autoPicked = false;
+                    jfReset();
                 });''')
 rep('        if (td.ext) return esc(td.lang) + (td.cues.length ?','        if (td.ext) return extTitle(td) + (td.cues.length ?')
 rep('esc(td.lang || td.type) + (td.name','esc(td.lang || subLang(td) || td.type) + (td.name')
@@ -230,13 +225,19 @@ rep('''        items.push({
         });
         var SIZES''')
 rep('            title: "Subtitles",\n            items: items,','            title: "Выбор субтитров",\n            items: items,')
+# Jellyfin (ass8)
+rep('    function trackKey() {\n        if (!streamUrl) return "libass_track_none";\n',read('jellyfin_module.js')+'    function trackKey() {\n        if (!streamUrl) return "libass_track_none";\n        if (jf) return "libass_track_jf" + jf.id;\n')
+rep('                if (!files.length) return;\n','                files = jfTake(files);\n                if (!files.length) return;\n')
+rep('if (youtube) hud("skip: youtube"); else if (adaptive','jf = jfFind(src);\n        if (youtube) hud("skip: youtube"); else if (jf) {\n            extract(v, jf.file);\n            jfLoad();\n        } else if (adaptive')
+rep('        installExt();\n        restoreExt();\n    }\n    function patch','        installExt();\n        restoreExt();\n        if (!jf && jfGiven.length) jfFallback();\n    }\n    function patch')
+rep('        streamUrl = null;\n        haveTracks = false;\n','        streamUrl = null;\n        jf = null;\n        haveTracks = false;\n')
 # тестовый экспорт
 rep('            addCue: addCue,\n','            addCue: addCue,\n            subKind: subKind,\n            subLang: subLang,\n            fixTags: fixTags,\n            hdrFromMkv: hdrFromMkv,\n            hdrFromName: hdrFromName,\n            hdrFromProbe: hdrFromProbe,\n            dimText: dimText,\n            dimHeader: dimHeader,\n            assIsDialogue: assIsDialogue,\n            assResize: assResize,\n            parseAssFile: parseAssFile,\n            findAttachments: findAttachments,\n            parseAttachments: parseAttachments,\n')
 s='''/* Lampa Improved Subtitles 1.1.7 (c) 2026 Adam Benhassen, MIT License
  * https://github.com/adambenhassen/lampa-improved-subtitles
- * Доработка ass7: полное оформление ASS через libass (JASSUB) из комплекта Lampa, шрифты из MKV,
+ * Доработка ass8: полное оформление ASS через libass (JASSUB) из комплекта Lampa, шрифты из MKV,
  * размер и положение реплик, затемнение в HDR, ремонт тегов с потерянными скобками, внешние файлы .ass,
- * память о субтитрах по языку и названию */
+ * память о субтитрах по языку и названию, файлы с сервера Jellyfin */
 '''+s
 open(OUT, 'w', encoding='utf8', newline='\n').write(s)
 print('готово:', os.path.normpath(OUT))

@@ -1,8 +1,8 @@
 /* Lampa Improved Subtitles 1.1.7 (c) 2026 Adam Benhassen, MIT License
  * https://github.com/adambenhassen/lampa-improved-subtitles
- * Доработка ass7: полное оформление ASS через libass (JASSUB) из комплекта Lampa, шрифты из MKV,
+ * Доработка ass8: полное оформление ASS через libass (JASSUB) из комплекта Lampa, шрифты из MKV,
  * размер и положение реплик, затемнение в HDR, ремонт тегов с потерянными скобками, внешние файлы .ass,
- * память о субтитрах по языку и названию */
+ * память о субтитрах по языку и названию, файлы с сервера Jellyfin */
 var MatroskaSubtitles;
 
 (() => {
@@ -4830,7 +4830,7 @@ var MatroskaSubtitles;
 
 (function() {
     "use strict";
-    var LIBASS_SUBS_VERSION = "1.1.7-ass7";
+    var LIBASS_SUBS_VERSION = "1.1.7-ass8";
     var DEBUG = false;
     try {
         DEBUG = localStorage.getItem("libass_debug") === "1";
@@ -5784,6 +5784,8 @@ var MatroskaSubtitles;
     }
     function hdrDetect(buf, url) {
         var g = gen;
+        // Jellyfin пережимает видео в H.264: на экране уже не HDR, каким бы ни был файл
+        if (jf && jf.converted) return hdrSet("sdr", "jellyfin");
         if (buf && hdrSet(hdrFromMkv(buf), "mkv")) return;
         var names = [ url ];
         try {
@@ -6671,8 +6673,118 @@ var MatroskaSubtitles;
         curTrack = num;
         startTimeLoop();
     }
+    /* ---- Файлы с сервера Jellyfin (ass8) ----
+     * Плагин Jellyfin отдаёт субтитры переведёнными в SRT, без оформления, и только при включённом
+     * преобразовании, когда вместо файла играет HLS. В адресе видео есть всё нужное, чтобы читать исходник:
+     * внутренние дорожки и шрифты берём из самого файла, внешние субтитры — в их родном формате. */
+    var jf = null, jfGiven = [], jfInfo = {};
+    var JF_SUB = /\/Videos\/[^\/?#]+\/[^\/?#]+\/Subtitles\/\d+\/(?:\d+\/)?Stream\.\w+/i;
+    // Когда HLS играет через hls.js, у <video> адрес blob:, настоящий знает плеер
+    function jfFind(src) {
+        if (/^blob:/i.test(src)) try {
+            src = (Lampa.Player.playdata() || {}).url || src;
+        } catch (e) {}
+        return jfParse(src);
+    }
+    function jfParse(src) {
+        var m = /^(https?:\/\/[^?#]*?)\/Videos\/([^\/?#]+)\/(?:stream|master|main|live)(?:\.\w+)?\?([^#]*)/i.exec(src || ""), q = {}, own;
+        if (!m) return null;
+        m[3].split("&").forEach(function(p) {
+            var i = p.indexOf("=");
+            if (i > 0) q[p.slice(0, i).toLowerCase()] = p.slice(i + 1);
+        });
+        own = q.apikey || q.api_key;
+        if (!own) return null;
+        return {
+            base: m[1],
+            id: m[2],
+            ms: q.mediasourceid || m[2],
+            key: own,
+            user: q.userid || "",
+            converted: !/^true$/i.test(q.static || ""),
+            file: m[1] + "/Videos/" + m[2] + "/stream?Static=true&MediaSourceId=" + (q.mediasourceid || m[2]) + "&ApiKey=" + own
+        };
+    }
+    // Из списка плеера забираем переведённые в SRT копии: вместо них будут исходники
+    function jfTake(files) {
+        var other = files.filter(function(s) {
+            return !JF_SUB.test(s.url);
+        });
+        if (other.length !== files.length) jfGiven = files.filter(function(s) {
+            return JF_SUB.test(s.url);
+        });
+        return other;
+    }
+    function jfPush(url, info) {
+        for (var i = 0; i < lampaSubs.length; i++) if (lampaSubs[i].url === url) return;
+        lampaSubs.push({
+            url: url,
+            label: info.title,
+            __info: info
+        });
+    }
+    function jfReset() {
+        jfGiven = [];
+        jfInfo = {};
+    }
+    // Подробности от сервера не получены: берём список плеера, но просим ASS там, где он был
+    function jfFallback() {
+        jfGiven.forEach(function(s) {
+            var label = String(s.label || s.title || ""), ass = /(^|[^a-z])(ass|ssa)([^a-z]|$)/i.test(label);
+            jfPush(s.url.replace(/\/Stream\.\w+/i, "/Stream." + (ass ? "ass" : "srt")), {
+                jf: true,
+                title: label,
+                lang: "",
+                ass: ass
+            });
+        });
+        if (jfGiven.length) extArrived();
+    }
+    function jfApply(me, item) {
+        var list = item && item.MediaSources || [], id = String(me.ms).replace(/-/g, "").toLowerCase();
+        var ms = list.filter(function(x) {
+            return String(x.Id || "").replace(/-/g, "").toLowerCase() === id;
+        })[0] || list[0];
+        if (!ms) return jfFallback();
+        me.series = item.SeriesId || item.Id || "";
+        // из этих контейнеров внутренние дорожки читаем сами
+        var inside = /mkv|matroska|webm|mp4|mov/i.test(ms.Container || ""), n = 0;
+        (ms.MediaStreams || []).forEach(function(t) {
+            var codec = String(t.Codec || "").toLowerCase(), ass = codec === "ass" || codec === "ssa", title;
+            if (t.Type !== "Subtitle" || !(ass || /^(subrip|srt|webvtt|vtt|text|mov_text)$/.test(codec))) return;
+            if (!t.IsExternal && inside) return;
+            title = String(t.Title || "");
+            if (t.IsForced && !/forc|форс|надпис/i.test(title)) title += " forced";
+            if (t.IsHearingImpaired && !/sdh|глух/i.test(title)) title += " SDH";
+            jfPush(me.base + "/Videos/" + me.id + "/" + me.ms + "/Subtitles/" + t.Index + "/Stream." + (ass ? "ass" : "srt") + "?ApiKey=" + me.key, {
+                jf: true,
+                title: title.trim(),
+                lang: t.Language && t.Language !== "und" ? t.Language : "",
+                ass: ass
+            });
+            n++;
+        });
+        hud("jellyfin: external subs " + n + (me.converted ? ", converted stream" : ""));
+        extArrived();
+    }
+    function jfLoad() {
+        var me = jf;
+        if (!me) return;
+        if (jfInfo[me.id]) return jfApply(me, jfInfo[me.id]);
+        fetch(me.base + "/Items/" + me.id + "?ApiKey=" + me.key + (me.user ? "&UserId=" + me.user : "")).then(function(r) {
+            if (!r.ok) throw new Error("http " + r.status);
+            return r.json();
+        }).then(function(item) {
+            jfInfo[me.id] = item;
+            if (jf === me) jfApply(me, item);
+        }).catch(function(e) {
+            hud("jellyfin err: " + (e && e.message));
+            if (jf === me) jfFallback();
+        });
+    }
     function trackKey() {
         if (!streamUrl) return "libass_track_none";
+        if (jf) return "libass_track_jf" + jf.id;
         var m = /link=([a-f0-9]+)/i.exec(streamUrl || "");
         if (m) return "libass_track_" + m[1];
         var s = streamUrl || "", h = 5381;
@@ -6764,7 +6876,8 @@ var MatroskaSubtitles;
             }
             if (c && c.id) return (c.source && c.source !== "tmdb" && c.source !== "cub" ? c.source + "_" : "") + (c.number_of_seasons || c.original_name ? "tv" : "movie") + c.id;
         } catch (e) {}
-        return "";
+        // открыто не из карточки, а из библиотеки Jellyfin
+        return jf && jf.series ? "jf" + jf.series : "";
     }
     // Выбор сделал пользователь: запоминаем для раздачи, для сериала и как последний
     function rememberSub(num, second) {
@@ -6845,7 +6958,7 @@ var MatroskaSubtitles;
     // Внешний файл из раздачи, если внутри видео нужного языка нет: сначала с тем же языком, потом с неизвестным
     function extFor(lang) {
         var found = -1, spare = -1;
-        if (!/link=[a-f0-9]+/i.test(streamUrl || "")) return -1;
+        if (!jf && !/link=[a-f0-9]+/i.test(streamUrl || "")) return -1;
         Object.keys(tracks).map(Number).sort(function(a, b) {
             return a - b;
         }).forEach(function(n) {
@@ -7067,16 +7180,27 @@ var MatroskaSubtitles;
             lampaSubs.push(copy);
         });
     }
-    // Чем файл отличается от видео: папка и хвост имени («Rus Sub AniLibria», «.forced»)
+    // Список внешних файлов пополнился
+    function extArrived() {
+        installExt();
+        // список пришёл позже, чем мы сами выбрали дорожку: выбираем заново с учётом внешних файлов
+        if (autoPicked) {
+            autoPicked = manual = false;
+            curTrack = -1;
+        }
+        scheduleUpdate(video());
+    }
+    // Чем файл отличается от видео: папка и хвост имени («Rus Sub», «.forced»)
     function extNote(td) {
         var info = td.info || {}, own = fileOf(streamUrl), rest;
+        if (info.jf) return info.title;
         if (!info.title) return String(td.lang || "") === "Subtitle" ? "" : String(td.lang || "");
         rest = own && info.title.indexOf(own) >= 0 ? info.title.replace(own, " ") : own ? "" : info.title;
         return ((info.folder || "") + " " + rest).replace(/^[\s.\-_]+|[\s.\-_]+$/g, "").replace(/\s+/g, " ");
     }
     function extTitle(td) {
         var note = extNote(td), info = td.info || {};
-        if (!info.title) return esc(note || "Внешние субтитры");
+        if (!info.title && !info.jf) return esc(note || "Внешние субтитры");
         return "Внешние · " + esc([ subLang(td), note, info.ass ? "ASS" : "" ].filter(Boolean).join(" · "));
     }
     function scheduleUpdate(v) {
@@ -7991,6 +8115,7 @@ var MatroskaSubtitles;
         fetchedRegions = [];
         fetching = false;
         streamUrl = null;
+        jf = null;
         haveTracks = false;
         segBase = 0;
         cueIndex = null;
@@ -8037,9 +8162,14 @@ var MatroskaSubtitles;
         // first range read decides, and a host that refuses leaves the player alone
         var adaptive = /\.(m3u8|mpd)(\?|#|$)/i.test(src) || /^(blob|data):/i.test(src);
         var youtube = /youtube|googlevideo|\.m3u8.*yt/i.test(src);
-        if (youtube) hud("skip: youtube"); else if (adaptive && !same && !looksStream) hud("skip: adaptive stream"); else extract(v, src);
+        jf = jfFind(src);
+        if (youtube) hud("skip: youtube"); else if (jf) {
+            extract(v, jf.file);
+            jfLoad();
+        } else if (adaptive && !same && !looksStream) hud("skip: adaptive stream"); else extract(v, src);
         installExt();
         restoreExt();
+        if (!jf && jfGiven.length) jfFallback();
     }
     function patch() {
         if (!window.Lampa) return setTimeout(patch, 200);
@@ -8075,16 +8205,11 @@ var MatroskaSubtitles;
                 var files = (e && e.subs || []).filter(function(s) {
                     return s && typeof s.url === "string" && (/^(https?:|blob:)/i.test(s.url) || typeof s.text === "string");
                 });
+                files = jfTake(files);
                 if (!files.length) return;
                 mergeSubs(files);
                 hud("player subs: " + lampaSubs.length);
-                installExt();
-                // список пришёл позже, чем мы сами выбрали дорожку: выбираем заново с учётом внешних файлов
-                if (autoPicked) {
-                    autoPicked = manual = false;
-                    curTrack = -1;
-                }
-                scheduleUpdate(video());
+                extArrived();
             });
             // dropped when the player closes and when it starts another item
             // (a title with no files sends no list, so the old one would linger)
@@ -8098,6 +8223,7 @@ var MatroskaSubtitles;
                     extUser = null;
                     extWait = 0;
                     autoPicked = false;
+                    jfReset();
                 });
             });
             Lampa.PlayerVideo.listener.follow("timeupdate", function(e) {

@@ -83,7 +83,8 @@
             }
             if (c && c.id) return (c.source && c.source !== "tmdb" && c.source !== "cub" ? c.source + "_" : "") + (c.number_of_seasons || c.original_name ? "tv" : "movie") + c.id;
         } catch (e) {}
-        return "";
+        // открыто не из карточки, а из библиотеки Jellyfin
+        return jf && jf.series ? "jf" + jf.series : "";
     }
     // Выбор сделал пользователь: запоминаем для раздачи, для сериала и как последний
     function rememberSub(num, second) {
@@ -164,7 +165,7 @@
     // Внешний файл из раздачи, если внутри видео нужного языка нет: сначала с тем же языком, потом с неизвестным
     function extFor(lang) {
         var found = -1, spare = -1;
-        if (!/link=[a-f0-9]+/i.test(streamUrl || "")) return -1;
+        if (!jf && !/link=[a-f0-9]+/i.test(streamUrl || "")) return -1;
         Object.keys(tracks).map(Number).sort(function(a, b) {
             return a - b;
         }).forEach(function(n) {
@@ -386,15 +387,26 @@
             lampaSubs.push(copy);
         });
     }
+    // Список внешних файлов пополнился
+    function extArrived() {
+        installExt();
+        // список пришёл позже, чем мы сами выбрали дорожку: выбираем заново с учётом внешних файлов
+        if (autoPicked) {
+            autoPicked = manual = false;
+            curTrack = -1;
+        }
+        scheduleUpdate(video());
+    }
     // Чем файл отличается от видео: папка и хвост имени («Rus Sub», «.forced»)
     function extNote(td) {
         var info = td.info || {}, own = fileOf(streamUrl), rest;
+        if (info.jf) return info.title;
         if (!info.title) return String(td.lang || "") === "Subtitle" ? "" : String(td.lang || "");
         rest = own && info.title.indexOf(own) >= 0 ? info.title.replace(own, " ") : own ? "" : info.title;
         return ((info.folder || "") + " " + rest).replace(/^[\s.\-_]+|[\s.\-_]+$/g, "").replace(/\s+/g, " ");
     }
     function extTitle(td) {
         var note = extNote(td), info = td.info || {};
-        if (!info.title) return esc(note || "Внешние субтитры");
+        if (!info.title && !info.jf) return esc(note || "Внешние субтитры");
         return "Внешние · " + esc([ subLang(td), note, info.ass ? "ASS" : "" ].filter(Boolean).join(" · "));
     }

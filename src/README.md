@@ -8,6 +8,7 @@
 | `build.py` | Берёт основу, проверяет, нет ли у неё новых версий, вставляет модули и мелкие правки |
 | `ass_module.js` | Оформление ASS через libass, шрифты из MKV, размер и положение реплик, затемнение в HDR |
 | `pick_module.js` | Выбор и память субтитров, внешние файлы |
+| `jellyfin_module.js` | Файлы с сервера Jellyfin: субтитры и шрифты из исходника, а не из переведённой в SRT копии |
 
 Основа — [lampa-improved-subtitles](https://github.com/adambenhassen/lampa-improved-subtitles) Адама Бенхассена, лицензия MIT.
 

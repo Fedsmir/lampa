@@ -32,7 +32,7 @@
         if (!v) return out.concat("видео нет").join("\n");
         var src = v.src || v.currentSrc || "";
         out.push("Поток: " + (jf ? "Jellyfin, " + (jf.converted ? "преобразованный" : "исходный файл") : "не Jellyfin") + " · " + (/^blob:/.test(src) ? "hls.js" : /m3u8/.test(src) ? "HLS телевизора" : "файл") + " · видео " + v.videoWidth + "x" + v.videoHeight + " в " + v.offsetWidth + "x" + v.offsetHeight);
-        out.push("Время: " + v.currentTime.toFixed(1) + " (плеер " + lastTime.toFixed(1) + ", берём " + t.toFixed(1) + ") из " + Math.round(v.duration || 0) + (v.paused ? " · пауза" : "") + (v.seeking ? " · перемотка" : "") + " · готовность " + v.readyState);
+        out.push("Время: " + v.currentTime.toFixed(1) + " (плеер " + lastTime.toFixed(1) + ", берём " + t.toFixed(1) + ") из " + Math.round(v.duration || 0) + (v.paused ? " · пауза" : "") + (v.seeking ? " · перемотка" : "") + " · готовность " + v.readyState + " · видео на странице " + document.querySelectorAll("video").length);
         if (!td) out.push("Дорожка: не выбрана"); else {
             styleInfo(td, "");
             n = 0;

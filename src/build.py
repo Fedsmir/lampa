@@ -37,7 +37,7 @@ mod = read('ass_module.js')
 def rep(a,b,n=1):
     global s
     assert s.count(a)==n,(s.count(a),a[:90]); s=s.replace(a,b)
-rep('LIBASS_SUBS_VERSION = "1.1.7"','LIBASS_SUBS_VERSION = "1.1.7-ass9"')
+rep('LIBASS_SUBS_VERSION = "1.1.7"','LIBASS_SUBS_VERSION = "1.1.7-ass10"')
 # порядок строк из MKV
 rep('const e = o.text.split(",");','const e = o.text.split(",");\n                            o.readOrder = parseInt(e[0], 10);')
 rep('    function renderDomAt(t) {\n        ensureBox();',mod+'    function renderDomAt(t) {\n        ensureBox();')
@@ -257,11 +257,22 @@ rep("""                if (a.settings) {
                     showSettings();
                     return;
                 }""")
+# видео на странице может быть несколько: заставка, предпросмотр, брошенный элемент после перезапуска потока (ass10)
+rep('        return typeof document === "undefined" ? null : document.querySelector(".player-video video") || document.querySelector("video");\n','''        if (typeof document === "undefined") return null;
+        var own = null, list;
+        try {
+            own = Lampa.PlayerVideo.video();
+        } catch (e) {}
+        // то, которым управляет плеер; если узнать нельзя - последнее добавленное
+        if (own && own.tagName === "VIDEO" && document.documentElement.contains(own)) return own;
+        list = document.querySelectorAll(".player-video video");
+        return list[list.length - 1] || document.querySelector("video");
+''')
 # тестовый экспорт
 rep('            addCue: addCue,\n','            addCue: addCue,\n            subKind: subKind,\n            subLang: subLang,\n            fixTags: fixTags,\n            hdrFromMkv: hdrFromMkv,\n            hdrFromName: hdrFromName,\n            hdrFromProbe: hdrFromProbe,\n            dimText: dimText,\n            dimHeader: dimHeader,\n            assIsDialogue: assIsDialogue,\n            assResize: assResize,\n            parseAssFile: parseAssFile,\n            findAttachments: findAttachments,\n            parseAttachments: parseAttachments,\n')
 s='''/* Lampa Improved Subtitles 1.1.7 (c) 2026 Adam Benhassen, MIT License
  * https://github.com/adambenhassen/lampa-improved-subtitles
- * Доработка ass9: полное оформление ASS через libass (JASSUB) из комплекта Lampa, шрифты из MKV,
+ * Доработка ass10: полное оформление ASS через libass (JASSUB) из комплекта Lampa, шрифты из MKV,
  * размер и положение реплик, затемнение в HDR, ремонт тегов с потерянными скобками, внешние файлы .ass,
  * память о субтитрах по языку и названию, файлы с сервера Jellyfin */
 '''+s

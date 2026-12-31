@@ -1,6 +1,6 @@
 /* Lampa Improved Subtitles 1.1.7 (c) 2026 Adam Benhassen, MIT License
  * https://github.com/adambenhassen/lampa-improved-subtitles
- * Доработка ass9: полное оформление ASS через libass (JASSUB) из комплекта Lampa, шрифты из MKV,
+ * Доработка ass10: полное оформление ASS через libass (JASSUB) из комплекта Lampa, шрифты из MKV,
  * размер и положение реплик, затемнение в HDR, ремонт тегов с потерянными скобками, внешние файлы .ass,
  * память о субтитрах по языку и названию, файлы с сервера Jellyfin */
 var MatroskaSubtitles;
@@ -4830,7 +4830,7 @@ var MatroskaSubtitles;
 
 (function() {
     "use strict";
-    var LIBASS_SUBS_VERSION = "1.1.7-ass9";
+    var LIBASS_SUBS_VERSION = "1.1.7-ass10";
     var DEBUG = false;
     try {
         DEBUG = localStorage.getItem("libass_debug") === "1";
@@ -5430,7 +5430,7 @@ var MatroskaSubtitles;
         if (!v) return out.concat("видео нет").join("\n");
         var src = v.src || v.currentSrc || "";
         out.push("Поток: " + (jf ? "Jellyfin, " + (jf.converted ? "преобразованный" : "исходный файл") : "не Jellyfin") + " · " + (/^blob:/.test(src) ? "hls.js" : /m3u8/.test(src) ? "HLS телевизора" : "файл") + " · видео " + v.videoWidth + "x" + v.videoHeight + " в " + v.offsetWidth + "x" + v.offsetHeight);
-        out.push("Время: " + v.currentTime.toFixed(1) + " (плеер " + lastTime.toFixed(1) + ", берём " + t.toFixed(1) + ") из " + Math.round(v.duration || 0) + (v.paused ? " · пауза" : "") + (v.seeking ? " · перемотка" : "") + " · готовность " + v.readyState);
+        out.push("Время: " + v.currentTime.toFixed(1) + " (плеер " + lastTime.toFixed(1) + ", берём " + t.toFixed(1) + ") из " + Math.round(v.duration || 0) + (v.paused ? " · пауза" : "") + (v.seeking ? " · перемотка" : "") + " · готовность " + v.readyState + " · видео на странице " + document.querySelectorAll("video").length);
         if (!td) out.push("Дорожка: не выбрана"); else {
             styleInfo(td, "");
             n = 0;
@@ -5495,7 +5495,15 @@ var MatroskaSubtitles;
         return String(t).replace(/\{\\[^}]*\}/g, "").replace(/\{/g, "\\{").replace(/\}/g, "\\}").replace(/<\s*font[^>]*color\s*=\s*["']?(#?[0-9a-z]+)["']?[^>]*>/gi, "{\\c:$1}").replace(/<\s*\/\s*font\s*>/gi, "{\\c0}").replace(/<\s*i\s*>/gi, "{\\i1}").replace(/<\s*\/\s*i\s*>/gi, "{\\i0}").replace(/<\s*b\s*>/gi, "{\\b1}").replace(/<\s*\/\s*b\s*>/gi, "{\\b0}").replace(/<\s*u\s*>/gi, "{\\u1}").replace(/<\s*\/\s*u\s*>/gi, "{\\u0}").replace(/<[^>]+>/g, "").replace(/\r?\n/g, "\\N");
     }
     function video() {
-        return typeof document === "undefined" ? null : document.querySelector(".player-video video") || document.querySelector("video");
+        if (typeof document === "undefined") return null;
+        var own = null, list;
+        try {
+            own = Lampa.PlayerVideo.video();
+        } catch (e) {}
+        // то, которым управляет плеер; если узнать нельзя - последнее добавленное
+        if (own && own.tagName === "VIDEO" && document.documentElement.contains(own)) return own;
+        list = document.querySelectorAll(".player-video video");
+        return list[list.length - 1] || document.querySelector("video");
     }
     var subBox = null, timeLoop = null;
     var lastTime = 0, srcLogged = false, hbCount = 0;

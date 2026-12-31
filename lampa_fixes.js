@@ -1,5 +1,5 @@
 /*
- * lampa_fixes.js — мелкие исправления Lampa. Версия 1.3.0
+ * lampa_fixes.js — мелкие исправления Lampa. Версия 1.4.0
  *
  * 1. Сезон из названия раздачи.
  *    Lampa ищет номер сезона только в имени файла и папки, а если не нашла — ставит сезон 1.
@@ -25,13 +25,19 @@
  *    Там же, если включить: оригинальная озвучка по умолчанию, пока для фильма или сериала
  *    не выбрана другая дорожка (выбор запоминает плагин Track Remember).
  *
+ * 5. Видео с сервера Jellyfin без пережатия.
+ *    Плагин Jellyfin либо просит файл целиком, либо всегда требует H.264 и AAC. Здесь, как в приложении
+ *    Jellyfin: если телевизор умеет выбранный звук, играет исходный файл, а если нет (DTS, TrueHD),
+ *    видео копируется и преобразуется только звук. Если так не пошло — возвращается поток плагина.
+ *    Там же короткие HLS-сегменты, как в приложении.
+ *
  * Каждое исправление включается отдельно: Настройки → Исправления Lampa.
  */
 (function () {
     'use strict';
 
     if (window.lampa_fixes_plugin) return;
-    window.lampa_fixes_plugin = '1.3.0';
+    window.lampa_fixes_plugin = '1.4.0';
 
     var COMPONENT = 'lampa_fixes';
 
@@ -1060,6 +1066,259 @@
         $('body').append('<style>.lampa-fixes-info__title{margin:1.2em 0 .6em;opacity:.5;font-weight:600}.lampa-fixes-info__row{display:flex;background:rgba(0,0,0,.22);border-radius:.3em;padding:.9em 1em;margin-bottom:.6em;line-height:1.2}.lampa-fixes-info__row.focus{background:rgba(255,255,255,.1)}.lampa-fixes-info__row>div{flex-shrink:0;margin-right:1.4em}.lampa-fixes-info__row>div:last-child{margin-right:0}.lampa-fixes-info__row>.wide{flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis}</style>');
     }
 
+    /* ---------- 5. Jellyfin: видео без пережатия ---------- */
+
+    function fixJellyfin() {
+        var video = Lampa.PlayerVideo;
+        if (!video || typeof video.url !== 'function') return;
+
+        var original = video.url;
+        var MARK = '&LampaFixes=reserve'; // метка запасного адреса: его не трогаем
+        var failed = {};            // серии, у которых поток без пережатия не пошёл
+        var known = {};             // подробности о файлах: id -> MediaSources
+        var now = null;             // что играет: {id, key, height, full}
+        var session = null;         // преобразование, запущенное нами, а не плагином
+
+        function parse(src) {
+            var m = /^(https?:\/\/[^?#]*?)\/Videos\/([^\/?#]+)\/(stream|master\.m3u8|main\.m3u8)\?([^#]*)/i.exec(src || '');
+            if (!m) return null;
+            var p = { base: m[1], id: m[2], file: !/m3u8/i.test(m[3]), order: [], q: {} };
+            m[4].split('&').forEach(function (part) {
+                var i = part.indexOf('=');
+                if (i < 1) return;
+                var name = part.slice(0, i), low = name.toLowerCase();
+                if (!(low in p.q)) p.order.push(name);
+                p.q[low] = part.slice(i + 1);
+            });
+            if (!p.q.apikey && !p.q.api_key) return null;
+            // /stream без Static=true — преобразование в WebM, его не трогаем
+            if (p.file && !/^true$/i.test(p.q['static'] || '')) return null;
+            return p;
+        }
+
+        function build(p, path) {
+            return p.base + '/Videos/' + p.id + '/' + path + '?' + p.order.filter(function (name) {
+                return p.q[name.toLowerCase()] !== undefined;
+            }).map(function (name) { return name + '=' + p.q[name.toLowerCase()]; }).join('&');
+        }
+
+        function put(p, name, value) {
+            var low = name.toLowerCase();
+            if (!p.order.some(function (n) { return n.toLowerCase() === low; })) p.order.push(name);
+            p.q[low] = value === undefined ? undefined : String(value);
+        }
+
+        function same(a, b) {
+            return String(a || '').replace(/-/g, '').toLowerCase() === String(b || '').replace(/-/g, '').toLowerCase();
+        }
+
+        function data() {
+            try { return Lampa.Player.playdata() || {}; } catch (e) { return {}; }
+        }
+
+        // Что известно о файле: видео, выбранная дорожка и та, которую телевизор включит сам
+        function about(p) {
+            var movie = data().movie, list = known[p.id];
+            if (!list && movie && same(movie.Id, p.id)) list = movie.MediaSources;
+            if (!list || !list.length) return null;
+            var ms = list.filter(function (x) { return same(x.Id, p.q.mediasourceid); })[0] || list[0];
+            var all = ms.MediaStreams || [];
+            var audio = all.filter(function (x) { return x.Type === 'Audio'; });
+            var picture = all.filter(function (x) { return x.Type === 'Video' && !/^(mjpeg|png|bmp|gif)$/i.test(x.Codec || ''); })[0];
+            if (!picture) return null;
+            var main = audio.filter(function (x) { return x.IsDefault; })[0] || audio[0] || null;
+            var asked = p.q.audiostreamindex;
+            var chosen = asked === undefined ? main : audio.filter(function (x) { return String(x.Index) === asked; })[0] || main;
+            return { container: ms.Container || '', video: picture, main: main, audio: chosen };
+        }
+
+        function can(type) {
+            try { return !!String(document.createElement('video').canPlayType(type) || '').replace(/no/, ''); } catch (e) { return false; }
+        }
+
+        // Те же форматы, что приложение Jellyfin отдаёт LG без преобразования
+        function soundOk(a) {
+            var c = String(a && a.Codec || '').toLowerCase();
+            if (!a || /^(aac|ac3|eac3|mp3|mp2|pcm_s16le|pcm_s24le)$/.test(c)) return true;
+            if (c === 'opus') return can('audio/webm; codecs="opus"');
+            if (c === 'flac') return (a.Channels || 2) <= 2 && can('audio/flac');
+            return false;
+        }
+
+        function fileOk(info) {
+            var c = String(info.video.Codec || '').toLowerCase();
+            if (!/mkv|matroska|webm|mp4|m4v|mov|ts/i.test(info.container)) return false;
+            if (c === 'h264') return (info.video.BitDepth || 8) <= 8;
+            return /^(hevc|av1|vp9|mpeg2video|vc1)$/.test(c);
+        }
+
+        // Какое видео примет HLS-плеер: остальное сервер переведёт в H.264
+        function codecs() {
+            var list = ['h264'], test = window.MediaSource && MediaSource.isTypeSupported ? function (t) {
+                try { return MediaSource.isTypeSupported(t); } catch (e) { return false; }
+            } : can;
+            if (test('video/mp4; codecs="hvc1.2.4.L153.B0"')) list.push('hevc');
+            if (test('video/mp4; codecs="av01.0.12M.10"')) list.push('av1');
+            if (test('video/mp4; codecs="vp09.02.51.10"')) list.push('vp9');
+            return list;
+        }
+
+        function uid() {
+            return 'lampa-fixes-' + Date.now() + '-' + Math.floor(Math.random() * 1e6);
+        }
+
+        // Видео копируется, звук — в AAC. Готовый AAC сервер тоже копирует
+        function copyUrl(p, info) {
+            if (p.file) {
+                put(p, 'Static', undefined);
+                put(p, 'StartTimeTicks', undefined);
+                put(p, 'AudioCodec', 'aac');
+                put(p, 'TranscodingProtocol', 'hls');
+                put(p, 'MinSegments', 1);
+                put(p, 'BreakOnNonKeyFrames', 'false');
+                put(p, 'TranscodingMaxAudioChannels', 6);
+                put(p, 'PlaySessionId', uid());
+                put(p, 'h264-profile', 'high,main,baseline,constrainedbaseline');
+                session = { base: p.base, device: p.q.deviceid || '', id: p.q.playsessionid, key: p.q.apikey || p.q.api_key };
+            }
+            put(p, 'VideoCodec', codecs().join(','));
+            put(p, 'TranscodingContainer', 'mp4');
+            put(p, 'SegmentContainer', 'mp4');
+            put(p, 'MaxStreamingBitrate', 200000000);
+            put(p, 'MaxStaticBitrate', 200000000);
+            put(p, 'VideoBitrate', 200000000);
+            put(p, 'AudioBitrate', 640000);
+            put(p, 'MaxWidth', 4096);
+            put(p, 'MaxHeight', 2304);
+            put(p, 'h264-level', 52);
+            put(p, 'hevc-profile', 'main,main10');
+            put(p, 'hevc-level', 183);
+            // Dolby Vision без совместимого слоя (профиль 5) плеер покажет с неверными цветами, пусть преобразует сервер
+            put(p, 'hevc-rangetype', 'SDR,HDR10,HDR10Plus,HLG,DOVIWithSDR,DOVIWithHDR10,DOVIWithHLG,DOVIWithHDR10Plus,DOVIWithEL,DOVIWithELHDR10Plus,DOVIInvalid');
+            // без номера сервер берёт первую дорожку, а в меню отмечена дорожка по умолчанию
+            if (p.q.audiostreamindex === undefined && info && info.audio) put(p, 'AudioStreamIndex', info.audio.Index);
+            return build(p, 'main.m3u8');
+        }
+
+        function fileUrl(p) {
+            var out = { base: p.base, id: p.id, order: [], q: {} };
+            ['DeviceId', 'MediaSourceId', 'ApiKey', 'api_key', 'UserId'].forEach(function (name) {
+                if (p.q[name.toLowerCase()] !== undefined) put(out, name, p.q[name.toLowerCase()]);
+            });
+            put(out, 'Static', 'true');
+            return build(out, 'stream');
+        }
+
+        // Короткие сегменты: то же, что делает галочка в приложении
+        function shorten(src) {
+            if (String(Lampa.Storage.get(COMPONENT + '_jf_short', false)) !== 'true' || !/\.m3u8\?/i.test(src)) return src;
+            var p = parse(src);
+            if (!p) return src;
+            put(p, 'SegmentLength', 1);
+            return build(p, /\/master\.m3u8\?/i.test(src) ? 'master.m3u8' : 'main.m3u8');
+        }
+
+        function choose(src, change) {
+            var p = parse(src), d = data(), info, height, out, how = 'plain';
+            if (!p) { now = null; return { src: src }; }
+            info = about(p);
+            height = parseInt(p.q.maxheight, 10) || 0;
+
+            if (!change || !now || now.id !== p.id) now = { id: p.id, height: height, first: height, full: true };
+            else if (height !== now.height) {
+                // выбрали другое качество: полное — без пережатия, меньшее — сжимать, как просили
+                now.full = height >= (info && info.video.Height || now.first);
+                now.height = height;
+            }
+
+            if (enabled('jf') && now.full && !failed[p.id]) {
+                if (info && fileOk(info) && soundOk(info.audio) && (!info.main || !info.audio || info.audio.Index === info.main.Index)) how = 'file';
+                else if (!p.file || info && !soundOk(info.audio)) how = 'copy';
+            }
+
+            if (how === 'plain') out = src;
+            else out = how === 'file' ? fileUrl(p) : copyUrl(p, info);
+            log('jellyfin', how, info ? (info.video.Codec + ' + ' + (info.audio && info.audio.Codec)) : 'нет сведений');
+            return { src: how === 'file' ? out : shorten(out), how: how, id: p.id, data: d };
+        }
+
+        function stopSession() {
+            var s = session;
+            session = null;
+            if (!s) return;
+            try {
+                fetch(s.base + '/Videos/ActiveEncodings?DeviceId=' + s.device + '&PlaySessionId=' + s.id + '&ApiKey=' + s.key, { method: 'DELETE' }).catch(function () {});
+            } catch (e) {}
+        }
+
+        video.url = function (src, change) {
+            var r = null, d;
+            stopSession();
+            if (typeof src === 'string' && src.slice(-MARK.length) === MARK) {
+                // Lampa перешла на запасной адрес: без пережатия не пошло
+                src = src.slice(0, -MARK.length);
+                r = parse(src);
+                if (r) {
+                    failed[r.id] = 1;
+                    log('jellyfin: возврат к потоку плагина');
+                    if (Lampa.Noty) Lampa.Noty.show('Без пережатия не запустилось, включено преобразование');
+                }
+                window.lampa_jf_stream = { id: r && r.id, how: 'plain' };
+                return original.call(this, shorten(src), change);
+            }
+            guard(function () { r = choose(src, change); });
+            if (!r) return original.call(this, src, change);
+            window.lampa_jf_stream = r.how ? { id: r.id, how: r.how } : null;
+            if (r.how) {
+                d = r.data;
+                if (d.lampa_fixes_reserve) { delete d.url_reserve; delete d.lampa_fixes_reserve; }
+                if (r.how !== 'plain' && !d.url_reserve) {
+                    d.url_reserve = src + MARK;
+                    d.lampa_fixes_reserve = true;
+                }
+                // первый сегмент сервер готовит дольше обычных 10 секунд
+                if (/\.m3u8/i.test(r.src) && !d.hls_manifest_timeout) d.hls_manifest_timeout = 60000;
+            }
+            // Track Remember при запуске включает запомненную дорожку, и поток открывается дважды:
+            // первое видео остаётся на странице и продолжает качать. Закрываем его, как сама Lampa при смене качества
+            if (r.how && !document.pictureInPictureElement && document.querySelector('.player-video__display video')) {
+                guard(function () { video.destroy(true); });
+            }
+            return original.call(this, r.src, change);
+        };
+
+        // Заранее узнаём о следующих сериях: плагин передаёт подробности только о той, с которой начали
+        function ahead() {
+            var p = parse(data().url), list = [], ids;
+            if (!p) return;
+            try { list = Lampa.PlayerPlaylist.get() || []; } catch (e) {}
+            ids = list.map(function (x) { return x && x.jellyfinId; }).filter(function (id) { return id && !known[id]; });
+            if (!known[p.id] && ids.indexOf(p.id) < 0) ids.unshift(p.id);
+            var from = Math.max(0, ids.indexOf(p.id));
+            ids = ids.slice(from, from + 40);
+            if (!ids.length) return;
+            fetch(p.base + '/Items?Ids=' + ids.join(',') + '&Fields=MediaSources,MediaStreams&ApiKey=' + (p.q.apikey || p.q.api_key) + (p.q.userid ? '&UserId=' + p.q.userid : ''))
+                .then(function (r) { return r.ok ? r.json() : null; })
+                .then(function (json) {
+                    (json && json.Items || []).forEach(function (item) {
+                        ids.forEach(function (id) { if (same(id, item.Id) && item.MediaSources) known[id] = item.MediaSources; });
+                    });
+                }).catch(function (e) { log('jellyfin items', e && e.message); });
+        }
+
+        var timer = 0;
+        Lampa.Player.listener.follow('start', function () {
+            clearTimeout(timer);
+            if (enabled('jf')) timer = setTimeout(function () { guard(ahead); }, 3000);
+        });
+        Lampa.Player.listener.follow('destroy', function () {
+            clearTimeout(timer);
+            stopSession();
+            now = null;
+            window.lampa_jf_stream = null;
+        });
+    }
+
     function guard(run) {
         try { run(); } catch (e) { log(e && e.message); }
     }
@@ -1119,12 +1378,30 @@
             param: { name: COMPONENT + '_original', type: 'trigger', default: false },
             field: {
                 name: 'Оригинальная озвучка по умолчанию',
-                description: 'На LG включать дорожку на языке оригинала, пока вы не выбрали другую. Версия плагина ' + window.lampa_fixes_plugin
+                description: 'На LG включать дорожку на языке оригинала, пока вы не выбрали другую'
+            }
+        });
+
+        Lampa.SettingsApi.addParam({
+            component: COMPONENT,
+            param: { name: COMPONENT + '_jf', type: 'trigger', default: true },
+            field: {
+                name: 'Jellyfin: не пережимать видео',
+                description: 'Как в приложении Jellyfin: если звук в DTS или TrueHD, преобразуется только он, а с другим звуком играет исходный файл. «HLS-транскодинг» в плагине Jellyfin оставьте включённым'
+            }
+        });
+
+        Lampa.SettingsApi.addParam({
+            component: COMPONENT,
+            param: { name: COMPONENT + '_jf_short', type: 'trigger', default: false },
+            field: {
+                name: 'Jellyfin: короткие HLS-сегменты',
+                description: 'То же, что «Использовать короткие HLS сегменты» в приложении. Может помочь, если плеер зависает при перемотке. Версия плагина ' + window.lampa_fixes_plugin
             }
         });
     }
 
-    [settings, fixSeason, fixButton, fixStart, fixTracks].forEach(function (run) {
+    [settings, fixSeason, fixButton, fixStart, fixTracks, fixJellyfin].forEach(function (run) {
         try { run(); } catch (e) { log(run.name, e && e.message); }
     });
 

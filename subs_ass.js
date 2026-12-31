@@ -1,6 +1,6 @@
 /* Lampa Improved Subtitles 1.1.7 (c) 2026 Adam Benhassen, MIT License
  * https://github.com/adambenhassen/lampa-improved-subtitles
- * Доработка ass10: полное оформление ASS через libass (JASSUB) из комплекта Lampa, шрифты из MKV,
+ * Доработка ass11: полное оформление ASS через libass (JASSUB) из комплекта Lampa, шрифты из MKV,
  * размер и положение реплик, затемнение в HDR, ремонт тегов с потерянными скобками, внешние файлы .ass,
  * память о субтитрах по языку и названию, файлы с сервера Jellyfin */
 var MatroskaSubtitles;
@@ -4830,7 +4830,7 @@ var MatroskaSubtitles;
 
 (function() {
     "use strict";
-    var LIBASS_SUBS_VERSION = "1.1.7-ass10";
+    var LIBASS_SUBS_VERSION = "1.1.7-ass11";
     var DEBUG = false;
     try {
         DEBUG = localStorage.getItem("libass_debug") === "1";
@@ -5429,7 +5429,7 @@ var MatroskaSubtitles;
         out.push("Плагин " + LIBASS_SUBS_VERSION + " · Lampa " + (window.Lampa && Lampa.Manifest && Lampa.Manifest.app_version || "?") + " · Chrome " + ((/Chrome\/(\d+)/.exec(navigator.userAgent) || [])[1] || "?"));
         if (!v) return out.concat("видео нет").join("\n");
         var src = v.src || v.currentSrc || "";
-        out.push("Поток: " + (jf ? "Jellyfin, " + (jf.converted ? "преобразованный" : "исходный файл") : "не Jellyfin") + " · " + (/^blob:/.test(src) ? "hls.js" : /m3u8/.test(src) ? "HLS телевизора" : "файл") + " · видео " + v.videoWidth + "x" + v.videoHeight + " в " + v.offsetWidth + "x" + v.offsetHeight);
+        out.push("Поток: " + (jf ? "Jellyfin, " + (/^blob:|m3u8/.test(src) ? jfCopied() ? "преобразуется только звук" : "преобразованный" : "исходный файл") : "не Jellyfin") + " · " + (/^blob:/.test(src) ? "hls.js" : /m3u8/.test(src) ? "HLS телевизора" : "файл") + " · видео " + v.videoWidth + "x" + v.videoHeight + " в " + v.offsetWidth + "x" + v.offsetHeight);
         out.push("Время: " + v.currentTime.toFixed(1) + " (плеер " + lastTime.toFixed(1) + ", берём " + t.toFixed(1) + ") из " + Math.round(v.duration || 0) + (v.paused ? " · пауза" : "") + (v.seeking ? " · перемотка" : "") + " · готовность " + v.readyState + " · видео на странице " + document.querySelectorAll("video").length);
         if (!td) out.push("Дорожка: не выбрана"); else {
             styleInfo(td, "");
@@ -5874,7 +5874,7 @@ var MatroskaSubtitles;
     function hdrDetect(buf, url) {
         var g = gen;
         // Jellyfin пережимает видео в H.264: на экране уже не HDR, каким бы ни был файл
-        if (jf && jf.converted) return hdrSet("sdr", "jellyfin");
+        if (jf && jf.converted && !jfCopied()) return hdrSet("sdr", "jellyfin");
         if (buf && hdrSet(hdrFromMkv(buf), "mkv")) return;
         var names = [ url ];
         try {
@@ -6794,6 +6794,11 @@ var MatroskaSubtitles;
             converted: !/^true$/i.test(q.static || ""),
             file: m[1] + "/Videos/" + m[2] + "/stream?Static=true&MediaSourceId=" + (q.mediasourceid || m[2]) + "&ApiKey=" + own
         };
+    }
+    // lampa_fixes.js попросил сервер не пережимать видео: преобразуется только звук
+    function jfCopied() {
+        var s = window.lampa_jf_stream;
+        return !!(jf && s && s.how === "copy" && s.id === jf.id);
     }
     // Из списка плеера забираем переведённые в SRT копии: вместо них будут исходники
     function jfTake(files) {

@@ -30,6 +30,11 @@
             file: m[1] + "/Videos/" + m[2] + "/stream?Static=true&MediaSourceId=" + (q.mediasourceid || m[2]) + "&ApiKey=" + own
         };
     }
+    // lampa_fixes.js попросил сервер не пережимать видео: преобразуется только звук
+    function jfCopied() {
+        var s = window.lampa_jf_stream;
+        return !!(jf && s && s.how === "copy" && s.id === jf.id);
+    }
     // Из списка плеера забираем переведённые в SRT копии: вместо них будут исходники
     function jfTake(files) {
         var other = files.filter(function(s) {

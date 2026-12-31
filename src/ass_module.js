@@ -366,6 +366,7 @@
     }
     function assFail(why) {
         hud("libass FAIL: " + why);
+        diagWhy = String(why);
         assStop();
         assFailed = true;
         if (window.Lampa && Lampa.Noty) Lampa.Noty.show("libass не запустился, субтитры показаны упрощённо");
